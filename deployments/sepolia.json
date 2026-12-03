@@ -1,0 +1,9 @@
+{
+  "contract": "IdentityVerification",
+  "address": "0xdABfd130817a9cC0c39147136dC9BD54Dcd4059D",
+  "transactionHash": "0x0547484095cf187e71250dbd51efa9ff36e0f7bcbd21f0e2d04c65ec73b84e2a",
+  "chainId": 11155111,
+  "network": "sepolia",
+  "deployer": "0xD6aA4aBe32D59c22721a993Ca2b8d459188c1F29",
+  "deployedAt": "2026-12-03T20:41:01.145Z"
+}
