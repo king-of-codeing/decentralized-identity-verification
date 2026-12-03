@@ -15,7 +15,8 @@ History: built v1, hardened through three review-driven correction passes; full 
 - `node scripts/test-crypto-ipfs.mjs` — **12/12 PASS** (proxy local-store mode — NOT a Pinata test)
 - `node scripts/test-key-backup.mjs` — **7/7 PASS** (protected backup round-trip, wrong password, proxy 401 auth, 429 pin rate limit)
 - `node scripts/test-vc.mjs` — **10/10 PASS**
-- Frontend production build — **succeeded**
+- `node scripts/test-proxy-cors.mjs` — **8/8 PASS** (browser preflight with `x-api-key` in Access-Control-Request-Headers, authenticated cross-origin upload, 401 without key, retrieval + decryption)
+- Frontend production build — **succeeded**, including a build with `VITE_IPFS_PROXY_KEY` configured; that value was then found verbatim in the built bundle, empirically confirming it is publicly extractable (documented as a non-secret quota token, not authentication)
 - Secret scan — clean (see below)
 
 ## Remaining external requirements (not tested, not claimed)

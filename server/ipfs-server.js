@@ -29,7 +29,7 @@ const PROXY_API_KEY = process.env.PROXY_API_KEY || "";
 const cryptoTl = require("crypto");
 function authorised(req) { if (!PROXY_API_KEY) return true; const given = req.headers["x-api-key"] || ""; const a = Buffer.from(String(given)), b = Buffer.from(PROXY_API_KEY); return a.length === b.length && cryptoTl.timingSafeEqual(a, b); }
 if (!PROXY_API_KEY) console.warn("WARNING: PROXY_API_KEY is not set - /pin is UNAUTHENTICATED. Set it in production.");
-function cors(req, res) { const o = req.headers.origin; if (o && ORIGINS.includes(o)) res.setHeader("Access-Control-Allow-Origin", o); res.setHeader("Access-Control-Allow-Headers", "Content-Type"); res.setHeader("Access-Control-Allow-Methods", "POST,GET,OPTIONS"); }
+function cors(req, res) { const o = req.headers.origin; if (o && ORIGINS.includes(o)) res.setHeader("Access-Control-Allow-Origin", o); res.setHeader("Access-Control-Allow-Headers", "Content-Type, x-api-key"); res.setHeader("Access-Control-Allow-Methods", "POST,GET,OPTIONS"); }
 function json(res, code, obj) { res.writeHead(code, { "Content-Type": "application/json" }); res.end(JSON.stringify(obj)); }
 function validEnvelope(e) {
   if (!e || typeof e !== "object") return "envelope must be an object";
