@@ -63,12 +63,12 @@ export default function VerifierDashboard({ account, chainId, setMsg }) {
     setBusy(kind); setConfirmRevoke(false); setResult(null);
     const done = []; let txHash = null;
     setProg({ stages: TX_STAGES, active: "confirm", done: [], failed: null, txHash: null, detail: "" });
-    try { const c = await writeContract(); setMsg(`Confirm the ${kind} transaction in MetaMask…`);
+    try { const c = await writeContract();
       const tx = kind==="verify" ? await c.verifyIdentity(target, note) : await c.revokeIdentity(target, note);
       txHash = tx.hash; done.push("confirm"); setProg({ stages: TX_STAGES, active: "pending", done: [...done], failed: null, txHash, detail: "" });
       await tx.wait();
       done.push("pending"); setProg({ stages: TX_STAGES, active: null, done: [...done, "confirmed"], failed: null, txHash, detail: "" });
-      const res = { title: kind === "verify" ? "Identity verified on-chain" : "Identity revoked on-chain", hash: txHash,
+      const res = { title: kind === "verify" ? "Identity verified on-chain" : "Identity revoked on-chain", hash: txHash, tone: kind === "revoke" ? "danger" : undefined,
         next: kind === "verify" ? "You can now issue a credential to this subject." : "The subject's profile and history now show Revoked. This cannot be undone." };
       await lookup(); setResult(res); setMsg("");
     } catch (e) { const h = humanErr(e); setProg({ stages: TX_STAGES, active: null, done: [...done], failed: done.includes("confirm") ? "pending" : "confirm", txHash, detail: h.detail }); setMsg(h.plain); }
@@ -110,7 +110,7 @@ export default function VerifierDashboard({ account, chainId, setMsg }) {
       await tx.wait();
       done.push("pending"); setProg({ stages: TX_STAGES, active: null, done: [...done, "confirmed"], failed: null, txHash, detail: "" });
       try { setIssuedTrust(await verifyCredentialTrust(issuedVC.vc, await readContract())); } catch { /* keep previous */ }
-      setResult({ title: "Credential revoked on-chain", hash: txHash, next: "Anyone checking this credential now sees Revoked, and the trust check fails." });
+      setResult({ title: "Credential revoked on-chain", hash: txHash, tone: "danger", next: "Anyone checking this credential now sees Revoked, and the trust check fails." });
       setMsg("");
     }
     catch (e) { const h = humanErr(e); setProg({ stages: TX_STAGES, active: null, done: [...done], failed: done.includes("confirm") ? "pending" : "confirm", txHash, detail: h.detail }); setMsg(h.plain); }
@@ -194,9 +194,9 @@ export default function VerifierDashboard({ account, chainId, setMsg }) {
         </div>}
         </>}
       </>}
-      {prog && !prog.active && <Progress stages={prog.stages} active={prog.active} done={prog.done} failed={prog.failed} txHash={prog.txHash} title="Transaction progress" />}
+      {prog && !prog.active && !result && <Progress stages={prog.stages} active={prog.active} done={prog.done} failed={prog.failed} txHash={prog.txHash} title="Transaction progress" />}
       {prog?.failed && prog.detail && <details className="disclosure" style={{marginTop:12}}><summary style={{fontSize:14, padding:"10px 16px"}}>Show details <span className="chev">›</span></summary><div className="body"><p style={{fontFamily:"IBM Plex Mono, monospace", fontSize:12}}>{prog.detail}</p></div></details>}
-      {result && <div className="result-card">
+      {result && <div className={"result-card" + (result.tone === "danger" ? " danger" : "")}>
         <div className="rc-title">{result.title} ✓</div>
         <p>Transaction <Addr value={result.hash} head={10} tail={8} /> · <a href={txUrl(result.hash)} target="_blank" rel="noreferrer">View on Etherscan</a></p>
         <p>{result.next}</p>
