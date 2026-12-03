@@ -15,6 +15,20 @@ const STORE = path.join(__dirname, ".local-ipfs-store");
 if (LOCAL) fs.mkdirSync(STORE, { recursive: true });
 const hits = new Map();
 function rateLimited(ip) { const now = Date.now(); const a = (hits.get(ip) || []).filter(t => now - t < RATE_WINDOW); a.push(now); hits.set(ip, a); return a.length > RATE_MAX; }
+// Stricter, separate limits for the expensive /pin route + a daily pin quota per IP (in-memory:
+// resets on restart and is per-instance - front this with a real gateway/WAF for multi-instance production).
+const PIN_RATE_MAX = Number(process.env.PIN_RATE_LIMIT_MAX || 10);
+const PIN_QUOTA_DAY = Number(process.env.PIN_DAILY_QUOTA || 1000);
+const pinHits = new Map(), pinDay = new Map();
+function pinLimited(ip) { const now = Date.now(); const a = (pinHits.get(ip) || []).filter(t => now - t < RATE_WINDOW); a.push(now); pinHits.set(ip, a); return a.length > PIN_RATE_MAX; }
+function pinQuotaExceeded(ip) { const day = new Date().toISOString().slice(0, 10); const k = ip + "@" + day; const n = (pinDay.get(k) || 0) + 1; pinDay.set(k, n); return n > PIN_QUOTA_DAY; }
+// Optional shared-secret auth for /pin. NOTE: CORS is NOT a security control - it only governs
+// browser cross-origin reads. This API key + rate limits + quotas are the actual access controls.
+// If PROXY_API_KEY is unset the proxy logs a loud warning and /pin is unauthenticated (dev only).
+const PROXY_API_KEY = process.env.PROXY_API_KEY || "";
+const cryptoTl = require("crypto");
+function authorised(req) { if (!PROXY_API_KEY) return true; const given = req.headers["x-api-key"] || ""; const a = Buffer.from(String(given)), b = Buffer.from(PROXY_API_KEY); return a.length === b.length && cryptoTl.timingSafeEqual(a, b); }
+if (!PROXY_API_KEY) console.warn("WARNING: PROXY_API_KEY is not set - /pin is UNAUTHENTICATED. Set it in production.");
 function cors(req, res) { const o = req.headers.origin; if (o && ORIGINS.includes(o)) res.setHeader("Access-Control-Allow-Origin", o); res.setHeader("Access-Control-Allow-Headers", "Content-Type"); res.setHeader("Access-Control-Allow-Methods", "POST,GET,OPTIONS"); }
 function json(res, code, obj) { res.writeHead(code, { "Content-Type": "application/json" }); res.end(JSON.stringify(obj)); }
 function validEnvelope(e) {
@@ -48,9 +62,12 @@ http.createServer((req, res) => {
   cors(req, res);
   if (req.method === "OPTIONS") return res.writeHead(204).end();
   const ip = req.socket.remoteAddress || "unknown";
-  if (rateLimited(ip)) return json(res, 429, { error: "Rate limit exceeded" });
+  if (rateLimited(ip)) { res.setHeader("Retry-After", String(Math.ceil(RATE_WINDOW / 1000))); return json(res, 429, { error: "Rate limit exceeded" }); }
   if (req.method === "GET" && req.url === "/health") return json(res, 200, { ok: true, pinataConfigured: Boolean(process.env.PINATA_JWT), localStoreMode: LOCAL });
   if (req.method === "POST" && req.url === "/pin") {
+    if (!authorised(req)) return json(res, 401, { error: "Missing or invalid proxy API key" });
+    if (pinLimited(ip)) { res.setHeader("Retry-After", String(Math.ceil(RATE_WINDOW / 1000))); return json(res, 429, { error: "Pin rate limit exceeded" }); }
+    if (pinQuotaExceeded(ip)) { res.setHeader("Retry-After", "3600"); return json(res, 429, { error: "Daily pin quota exceeded" }); }
     let body = "", tooBig = false, responded = false;
     req.on("data", c => { if (tooBig) return; body += c; if (body.length > MAX_BODY) { tooBig = true; if (!responded) { responded = true; json(res, 413, { error: "Request too large" }); } } });
     req.on("end", async () => {

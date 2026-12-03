@@ -7,7 +7,12 @@ export function proxyConfigured() { return Boolean(PROXY); }
 
 export async function uploadEncryptedEnvelope(envelope) {
   if (!PROXY) return { cid: null, mode: "local-only", note: "No IPFS proxy configured: envelope kept locally (ciphertext only). Configure VITE_IPFS_PROXY_URL for real IPFS." };
-  const r = await fetch(`${PROXY}/pin`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ envelope }) });
+  const headers = { "Content-Type": "application/json" };
+  // Optional shared app token for the proxy (access control / abuse quota). It is NOT a Pinata
+  // credential - Pinata stays server-side. Any token shipped to a browser is visible to app
+  // users, so treat it as a quota key, not a secret; the proxy's rate limits are the real control.
+  if (import.meta.env.VITE_IPFS_PROXY_KEY) headers["x-api-key"] = import.meta.env.VITE_IPFS_PROXY_KEY;
+  const r = await fetch(`${PROXY}/pin`, { method: "POST", headers, body: JSON.stringify({ envelope }) });
   if (!r.ok) { const d = await r.json().catch(()=>({})); throw new Error(`IPFS proxy upload failed (${r.status}): ${d.error || "unknown"}`); }
   const d = await r.json();
   return { cid: d.cid, mode: d.mode || "pinata-proxy", url: `https://gateway.pinata.cloud/ipfs/${d.cid}` };

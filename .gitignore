@@ -7,3 +7,4 @@ frontend/dist
 frontend/.env
 server/.env
 *.zip
+server/.local-ipfs-store/

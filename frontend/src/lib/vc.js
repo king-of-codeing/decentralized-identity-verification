@@ -39,3 +39,40 @@ export async function checkCredentialOnChain(vc, readContractInstance) {
   const h = vcHash(vc); const c = await readContractInstance.getCredential(h);
   return { vcHash: h, status: ["Unknown", "Active", "Revoked"][Number(c.status)], issuer: c.issuer, subject: c.subject };
 }
+
+export function addressFromDID(did) {
+  const m = String(did || "").match(/(0x[0-9a-fA-F]{40})\s*$/);
+  return m ? m[1].toLowerCase() : null;
+}
+
+/// COMPLETE credential trust verification.
+/// `signatureValid` (from verifyVC) and `trusted` are deliberately separate:
+/// a perfectly signed credential is NOT trusted unless ALL of these hold:
+///  - signature recovers to the credential's issuer DID address
+///  - issuer != subject, not expired
+///  - on-chain status is Active (Unknown and Revoked are INVALID for trust)
+///  - on-chain issuer == recovered signer == credential issuer DID address
+///  - on-chain subject == credential subject DID address
+/// Without a contract instance the on-chain checks cannot run and trusted is false.
+export async function verifyCredentialTrust(vc, readContractInstance = null) {
+  const sig = verifyVC(vc);
+  const signatureValid = sig.valid;
+  const result = { signatureValid, trusted: false, checks: { ...sig.checks }, onChain: null, recovered: sig.recovered, reasons: [] };
+  if (!signatureValid) result.reasons.push("Signature/expiry/self-issuance check failed");
+  if (!readContractInstance) { result.reasons.push("No contract available: on-chain status cannot be checked, so the credential cannot be trusted"); return result; }
+  const oc = await checkCredentialOnChain(vc, readContractInstance);
+  result.onChain = oc;
+  const issuerAddr = addressFromDID(vc?.issuer);
+  const subjectAddr = addressFromDID(vc?.credentialSubject?.id);
+  result.checks.onChainStatusActive = oc.status === "Active";
+  result.checks.onChainIssuerMatchesRecovered = Boolean(oc.issuer) && oc.issuer.toLowerCase() === String(sig.recovered || "").toLowerCase();
+  result.checks.onChainIssuerMatchesCredential = Boolean(oc.issuer) && oc.issuer.toLowerCase() === issuerAddr;
+  result.checks.onChainSubjectMatchesCredential = Boolean(oc.subject) && oc.subject.toLowerCase() === subjectAddr;
+  if (oc.status === "Unknown") result.reasons.push("On-chain status is Unknown (credential was never issued on-chain)");
+  if (oc.status === "Revoked") result.reasons.push("On-chain status is Revoked");
+  if (!result.checks.onChainIssuerMatchesRecovered || !result.checks.onChainIssuerMatchesCredential) result.reasons.push("On-chain issuer does not match the signature/credential issuer");
+  if (!result.checks.onChainSubjectMatchesCredential) result.reasons.push("On-chain subject does not match the credential subject");
+  result.trusted = signatureValid && result.checks.onChainStatusActive && result.checks.onChainIssuerMatchesRecovered && result.checks.onChainIssuerMatchesCredential && result.checks.onChainSubjectMatchesCredential;
+  if (result.trusted) result.reasons.push("Signature valid AND on-chain status Active with matching issuer and subject");
+  return result;
+}

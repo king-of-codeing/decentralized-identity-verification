@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { uploadEncryptedEnvelope, fetchFromIPFS, proxyConfigured } from "../lib/ipfs";
-import { generateKey, importKey, hasKey, forgetKey, encryptPayload, decryptPayload, sha256Hex } from "../lib/crypto";
+import { generateKey, importKey, hasKey, forgetKey, encryptPayload, decryptPayload, sha256Hex, exportKeyWithPassword, importKeyWithPassword } from "../lib/crypto";
 import { hasContract, writeContract, readContract, browserProvider, STATUS } from "../lib/contract";
 import { didForAddress, didDocument, resolveDID } from "../lib/did";
-import { verifyVC, checkCredentialOnChain } from "../lib/vc";
+import { verifyCredentialTrust } from "../lib/vc";
 
 const demoKey = (acct) => "did-demo-envelope-" + (acct || "").toLowerCase();
 function download(obj, name, type = "application/json") { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([typeof obj === "string" ? obj : JSON.stringify(obj, null, 2)], { type })); a.download = name; a.click(); }
@@ -13,6 +13,8 @@ export default function UserDashboard({ account, chainId, profile, setProfile, h
   const [busy, setBusy] = useState(""); const [keyReady, setKeyReady] = useState(hasKey());
   const [envelope, setEnvelope] = useState(null); const [locked, setLocked] = useState(null); // {cid,status} when metadata can't be decrypted yet
   const [vcText, setVcText] = useState(""); const [vcResult, setVcResult] = useState("");
+  const [backupPw, setBackupPw] = useState("");
+  const PAGE = 5; const [chainHist, setChainHist] = useState([]); const [histTotal, setHistTotal] = useState(0); const [demoVisible, setDemoVisible] = useState(PAGE);
   const prevAccount = useRef("");
   const onChain = hasContract();
   const did = account ? didForAddress(account, chainId || 1) : "";
@@ -30,8 +32,7 @@ export default function UserDashboard({ account, chainId, profile, setProfile, h
     try {
       const c = await readContract(); const idn = await c.getIdentity(account);
       if (!idn.exists) { setMsg("Connected. No on-chain identity found for this wallet yet — register below."); return; }
-      const [page] = await c.getHistoryPaginated(account, 0, 50);
-      setHistory([...page].reverse().map(r => ({ status: STATUS[Number(r.status)], note: r.note, by: r.verifier, at: new Date(Number(r.timestamp) * 1000).toISOString() })));
+      await loadHistoryPage(account, 0, true);
       const pub = { ipfsCid: idn.ipfsCid, metadataHash: idn.metadataHash, status: STATUS[Number(idn.status)] };
       let env = null;
       try { env = await fetchFromIPFS(idn.ipfsCid); } catch (e) { setLocked(pub); setMsg("Identity found on-chain, but IPFS retrieval failed: " + e.message + " You can retry or re-register."); return; }
@@ -41,10 +42,29 @@ export default function UserDashboard({ account, chainId, profile, setProfile, h
     } catch (e) { setMsg("Restore failed: " + (e.reason || e.message)); }
   }
 
+  async function loadHistoryPage(acct, offset, reset = false) {
+    const c = await readContract();
+    const [page, total] = await c.getHistoryPaginated(acct, offset, PAGE);
+    const mapped = [...page].map(r => ({ status: STATUS[Number(r.status)], note: r.note, by: r.verifier, at: new Date(Number(r.timestamp) * 1000).toISOString() }));
+    setHistTotal(Number(total));
+    setChainHist(prev => { const next = reset ? mapped : [...prev, ...mapped]; setHistory([...next].reverse()); return next; });
+  }
+
   async function makeKey() { const raw = await generateKey(); setKeyReady(true); download(raw, "identity-encryption-key-BACKUP.txt", "text/plain"); setMsg("Encryption key generated and downloaded as a backup file. KEEP IT SAFE: if you lose it, your encrypted IPFS metadata can never be decrypted. The key lives only in this page's memory — it is not stored anywhere."); }
+  async function downloadProtectedBackup() {
+    try { const backup = await exportKeyWithPassword(backupPw); download(backup, "identity-key-PASSWORD-PROTECTED-backup.json"); setMsg("Password-protected key backup downloaded (PBKDF2-HMAC-SHA256, 250k iterations + AES-256-GCM). Neither the key nor your password was stored anywhere."); }
+    catch (err) { setMsg("Protected backup failed: " + err.message); }
+  }
   async function loadKeyFile(e) {
     const f = e.target.files?.[0]; if (!f) return;
-    try { await importKey(await f.text()); setKeyReady(true);
+    try {
+      const text = await f.text();
+      let parsed = null; try { parsed = JSON.parse(text); } catch {}
+      if (parsed?.type === "password-protected-key-backup") {
+        if (!backupPw) return setMsg("Enter your backup password first, then choose the protected backup file again.");
+        await importKeyWithPassword(parsed, backupPw);
+      } else await importKey(text);
+      setKeyReady(true);
       if (envelope) { const data = await decryptPayload(envelope); setProfile(p => ({ ...(locked || p || {}), fullName: data.name, email: data.email, country: data.country })); setLocked(null); setMsg("Key imported — profile decrypted ✓"); }
       else if (!onChain) { const raw = localStorage.getItem(demoKey(account)); if (raw) { const env = JSON.parse(raw); const data = await decryptPayload(env); setProfile({ fullName: data.name, email: data.email, country: data.country, ipfsCid: "demo-local", status: "Pending" }); setMsg("Demo profile decrypted from local ciphertext ✓"); } }
       else setMsg("Key imported. Restoring…"), restoreFromChain();
@@ -77,9 +97,9 @@ export default function UserDashboard({ account, chainId, profile, setProfile, h
   }
 
   async function checkVC() {
-    try { const vc = JSON.parse(vcText); const r = verifyVC(vc); let s = r.valid ? "✓ Signature valid, issuer ≠ subject, not expired." : "✗ Invalid: " + Object.entries(r.checks).filter(([,v]) => !v).map(([k]) => k).join(", ");
-      if (onChain && r.valid) { const oc = await checkCredentialOnChain(vc, await readContract()); s += oc ? ` On-chain status: ${oc.status} (issuer ${oc.issuer.slice(0,10)}…).` : ""; }
-      setVcResult(s);
+    try { const vc = JSON.parse(vcText);
+      const r = await verifyCredentialTrust(vc, onChain ? await readContract() : null);
+      setVcResult(`Signature: ${r.signatureValid ? "VALID ✓" : "INVALID ✗"}  ·  Complete trust: ${r.trusted ? "TRUSTED ✓" : "NOT TRUSTED ✗"} — ${r.reasons.join("; ")}${r.onChain ? ` (on-chain status: ${r.onChain.status})` : ""}`);
     } catch (e) { setVcResult("✗ " + e.message); }
   }
 
@@ -90,6 +110,9 @@ export default function UserDashboard({ account, chainId, profile, setProfile, h
       <div className="row"><button onClick={makeKey}>Generate key + download backup</button>
       <label className="filebtn">Import key backup<input type="file" hidden onChange={loadKeyFile}/></label>
       <span>{keyReady ? "Key loaded ✓" : "No key loaded"}</span></div>
+      <div className="row"><input type="password" placeholder="Backup password (optional, for protected backup)" value={backupPw} onChange={e=>setBackupPw(e.target.value)}/>
+      <button onClick={downloadProtectedBackup}>Download password-protected backup</button></div>
+      <p><small>Protected backups use PBKDF2-HMAC-SHA256 (250,000 iterations) + AES-256-GCM. The password is used only in this moment — it is never stored. To import a protected backup: type the password, then choose the backup file.</small></p>
       <p><small>Recovery limitation: lose the backup file and the encrypted metadata is unrecoverable — by design. On-chain status/history are unaffected.</small></p>
     </section>
 
@@ -118,11 +141,13 @@ export default function UserDashboard({ account, chainId, profile, setProfile, h
     </section>
 
     <section className="card"><h2>4. Verification history</h2>
-      {!history.length ? <p>No events yet.</p> : <ul className="timeline">{history.map((h,i)=><li key={i}><b>{h.status}</b> — {h.note}<br/><small>{new Date(h.at).toLocaleString()} · by {String(h.by).slice(0,12)}…</small></li>)}</ul>}
+      {!history.length ? <p>No events yet.</p> : <ul className="timeline">{(onChain ? history : history.slice(0, demoVisible)).map((h,i)=><li key={i}><b>{h.status}</b> — {h.note}<br/><small>{new Date(h.at).toLocaleString()} · by {String(h.by).slice(0,12)}…</small></li>)}</ul>}
+      {onChain && chainHist.length < histTotal && <div className="row"><button onClick={()=>loadHistoryPage(account, chainHist.length)}>Load more history ({chainHist.length} of {histTotal})</button></div>}
+      {!onChain && demoVisible < history.length && <div className="row"><button onClick={()=>setDemoVisible(v=>v+PAGE)}>Load more history ({demoVisible} of {history.length})</button></div>}
     </section>
 
     <section className="card"><h2>5. Check a Verifiable Credential</h2>
-      <p>Paste a credential issued to you by a verifier. Checks: signature, issuer ≠ subject (self-issued = untrusted), expiry{onChain ? ", and on-chain revocation status" : ""}.</p>
+      <p>Paste a credential issued to you by a verifier. <b>Signature validity</b> and <b>complete trust</b> are reported separately: trust additionally requires on-chain status <b>Active</b> (Unknown/Revoked = not trusted) and the on-chain issuer/subject matching the credential and its signature.</p>
       <textarea rows={5} style={{width:"100%"}} placeholder='{"@context": …}' value={vcText} onChange={e=>setVcText(e.target.value)}/>
       <div className="row"><button onClick={checkVC}>Verify credential</button></div>{vcResult && <p>{vcResult}</p>}
     </section>

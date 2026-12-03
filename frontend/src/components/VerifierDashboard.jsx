@@ -8,6 +8,7 @@ export default function VerifierDashboard({ account, chainId, setMsg }) {
   const [target, setTarget] = useState(""); const [found, setFound] = useState(null);
   const [hist, setHist] = useState([]); const [note, setNote] = useState("KYC approved"); const [busy, setBusy] = useState("");
   const [issuedVC, setIssuedVC] = useState(null);
+  const PAGE = 5; const [histAsc, setHistAsc] = useState([]); const [histTotal, setHistTotal] = useState(0);
   const onChain = hasContract();
 
   async function lookup() {
@@ -17,11 +18,18 @@ export default function VerifierDashboard({ account, chainId, setMsg }) {
     try { const c = await readContract(); const idn = await c.getIdentity(target);
       if (!idn.exists) { setFound(null); setHist([]); setMsg("No identity registered for that address."); }
       else { setFound({ status: STATUS[Number(idn.status)], ipfsCid: idn.ipfsCid, metadataHash: idn.metadataHash });
-        const [page] = await c.getHistoryPaginated(target, 0, 50); setHist([...page].reverse().map(r=>({status:STATUS[Number(r.status)], note:r.note, by:r.verifier, at:new Date(Number(r.timestamp)*1000).toISOString()})));
+        await loadSubjectHistory(target, 0, true, c);
         const me = await c.verifiers(account).catch(()=>false); const owner = await c.owner();
         setMsg(`Found identity. You ${me || owner.toLowerCase()===account.toLowerCase() ? "ARE" : "are NOT"} an authorised verifier.`); }
     } catch (e) { setMsg("Error: " + (e.reason || e.message)); }
     setBusy("");
+  }
+  async function loadSubjectHistory(addr, offset, reset = false, existing = null) {
+    const c = existing || await readContract();
+    const [page, total] = await c.getHistoryPaginated(addr, offset, PAGE);
+    const mapped = [...page].map(r=>({status:STATUS[Number(r.status)], note:r.note, by:r.verifier, at:new Date(Number(r.timestamp)*1000).toISOString()}));
+    setHistTotal(Number(total));
+    setHistAsc(prev => { const next = reset ? mapped : [...prev, ...mapped]; setHist([...next].reverse()); return next; });
   }
   async function act(kind) {
     setBusy(kind);
@@ -76,6 +84,7 @@ export default function VerifierDashboard({ account, chainId, setMsg }) {
     </section>
     <section className="card"><h2>Subject's history</h2>
       {!hist.length ? <p>No history loaded.</p> : <ul className="timeline">{hist.map((h,i)=><li key={i}><b>{h.status}</b> — {h.note}<br/><small>{new Date(h.at).toLocaleString()} · by {String(h.by).slice(0,12)}…</small></li>)}</ul>}
+      {histAsc.length < histTotal && <div className="row"><button onClick={()=>loadSubjectHistory(target, histAsc.length)}>Load more history ({histAsc.length} of {histTotal})</button></div>}
     </section>
   </>);
 }
