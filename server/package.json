@@ -1,0 +1,16 @@
+{
+  "name": "decentralized-identity-ipfs-proxy",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Server-side Pinata proxy for the Decentralized Identity Verification System. Holds PINATA_JWT; never exposed to the frontend.",
+  "main": "ipfs-server.js",
+  "scripts": {
+    "start": "node ipfs-server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "ethers": "^6.13.0"
+  }
+}

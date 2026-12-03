@@ -5,14 +5,21 @@
 const PROXY = (import.meta.env.VITE_IPFS_PROXY_URL || "").replace(/\/$/, "");
 export function proxyConfigured() { return Boolean(PROXY); }
 
-export async function uploadEncryptedEnvelope(envelope) {
+export async function uploadEncryptedEnvelope(envelope, signer = null) {
   if (!PROXY) return { cid: null, mode: "local-only", note: "No IPFS proxy configured: envelope kept locally (ciphertext only). Configure VITE_IPFS_PROXY_URL for real IPFS." };
   const headers = { "Content-Type": "application/json" };
-  // Optional shared app token for the proxy. It is NOT a Pinata credential (Pinata stays
-  // server-side) and NOT secure user authentication: this value is baked into the frontend
-  // bundle and publicly extractable by anyone. It is only a lightweight quota/abuse token;
-  // the proxy's rate limits, quotas and validation are the actual controls.
-  if (import.meta.env.VITE_IPFS_PROXY_KEY) headers["x-api-key"] = import.meta.env.VITE_IPFS_PROXY_KEY;
+  // Browser-to-proxy authentication is a WALLET SIGNATURE, not a shared secret: the connected
+  // wallet signs "decentralized-identity-ipfs-pin:<unix-ms>" (personal_sign) and the proxy
+  // recovers the signer and checks freshness (5-minute window). Nothing secret is baked into
+  // this bundle - a signature is per-user, per-request and expires. There is deliberately no
+  // VITE_IPFS_PROXY_KEY: a static token in a VITE_ variable would be publicly extractable.
+  if (signer) {
+    const ts = Date.now();
+    const signature = await signer.signMessage(`decentralized-identity-ipfs-pin:${ts}`);
+    headers["x-wallet-address"] = await signer.getAddress();
+    headers["x-wallet-signature"] = signature;
+    headers["x-wallet-timestamp"] = String(ts);
+  }
   const r = await fetch(`${PROXY}/pin`, { method: "POST", headers, body: JSON.stringify({ envelope }) });
   if (!r.ok) { const d = await r.json().catch(()=>({})); throw new Error(`IPFS proxy upload failed (${r.status}): ${d.error || "unknown"}`); }
   const d = await r.json();

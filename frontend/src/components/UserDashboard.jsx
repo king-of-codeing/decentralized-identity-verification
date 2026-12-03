@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { uploadEncryptedEnvelope, fetchFromIPFS, proxyConfigured } from "../lib/ipfs";
 import { generateKey, importKey, hasKey, forgetKey, encryptPayload, decryptPayload, sha256Hex, exportKeyWithPassword, importKeyWithPassword } from "../lib/crypto";
-import { hasContract, writeContract, readContract, browserProvider, STATUS } from "../lib/contract";
+import { hasContract, writeContract, readContract, browserProvider, walletSigner, STATUS } from "../lib/contract";
 import { didForAddress, didDocument, resolveDID } from "../lib/did";
 import { verifyCredentialTrust } from "../lib/vc";
 
@@ -81,7 +81,7 @@ export default function UserDashboard({ account, chainId, profile, setProfile, h
       const env = await encryptPayload(payload, did); setEnvelope(env);
       const metadataHash = "0x" + await sha256Hex(env.ciphertext);
       if (onChain) {
-        const up = await uploadEncryptedEnvelope(env);
+        const up = await uploadEncryptedEnvelope(env, await walletSigner());
         if (!up.cid) throw new Error(up.note || "IPFS upload unavailable in on-chain mode without a proxy.");
         const c = await writeContract(); setMsg("Confirm the registration transaction in MetaMask…");
         const tx = await c.registerIdentity(up.cid, metadataHash); await tx.wait();

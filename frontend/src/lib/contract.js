@@ -29,5 +29,6 @@ export async function browserProvider() {
   return p;
 }
 export async function currentChainId() { const p = await browserProvider(); return Number((await p.getNetwork()).chainId); }
+export async function walletSigner() { const p = await browserProvider(); return p.getSigner(); }
 export async function writeContract() { const p = await browserProvider(); return new ethers.Contract(CONTRACT_ADDRESS, ABI, await p.getSigner()); }
 export async function readContract() { const p = await browserProvider(); return new ethers.Contract(CONTRACT_ADDRESS, ABI, p); }

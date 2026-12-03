@@ -22,14 +22,45 @@ const PIN_QUOTA_DAY = Number(process.env.PIN_DAILY_QUOTA || 1000);
 const pinHits = new Map(), pinDay = new Map();
 function pinLimited(ip) { const now = Date.now(); const a = (pinHits.get(ip) || []).filter(t => now - t < RATE_WINDOW); a.push(now); pinHits.set(ip, a); return a.length > PIN_RATE_MAX; }
 function pinQuotaExceeded(ip) { const day = new Date().toISOString().slice(0, 10); const k = ip + "@" + day; const n = (pinDay.get(k) || 0) + 1; pinDay.set(k, n); return n > PIN_QUOTA_DAY; }
-// Optional shared-secret auth for /pin. NOTE: CORS is NOT a security control - it only governs
-// browser cross-origin reads. This API key + rate limits + quotas are the actual access controls.
-// If PROXY_API_KEY is unset the proxy logs a loud warning and /pin is unauthenticated (dev only).
+// Authentication for /pin. NOTE: CORS is NOT a security control - it only governs browser
+// cross-origin reads; the controls below + rate limits + quotas are the actual access controls.
+// PRIMARY (browser): wallet-signature auth (WALLET_AUTH=1). The user's wallet signs
+// "decentralized-identity-ipfs-pin:<unix-ms>" with personal_sign (EIP-191); the proxy recovers
+// the signer with ethers.verifyMessage and requires a fresh timestamp (5 min window). There is
+// NO shared secret in the frontend bundle - a signature is per-user, per-request and expires,
+// so nothing publicly extractable can authorise uploads.
+// OPTIONAL (server-to-server only): PROXY_API_KEY via x-api-key header. Never put this value in
+// a frontend VITE_ variable - it would be publicly extractable from the bundle.
+// If neither is configured the proxy logs a loud warning and /pin is unauthenticated (dev only).
 const PROXY_API_KEY = process.env.PROXY_API_KEY || "";
+const WALLET_AUTH = process.env.WALLET_AUTH === "1";
 const cryptoTl = require("crypto");
-function authorised(req) { if (!PROXY_API_KEY) return true; const given = req.headers["x-api-key"] || ""; const a = Buffer.from(String(given)), b = Buffer.from(PROXY_API_KEY); return a.length === b.length && cryptoTl.timingSafeEqual(a, b); }
-if (!PROXY_API_KEY) console.warn("WARNING: PROXY_API_KEY is not set - /pin is UNAUTHENTICATED. Set it in production.");
-function cors(req, res) { const o = req.headers.origin; if (o && ORIGINS.includes(o)) res.setHeader("Access-Control-Allow-Origin", o); res.setHeader("Access-Control-Allow-Headers", "Content-Type, x-api-key"); res.setHeader("Access-Control-Allow-Methods", "POST,GET,OPTIONS"); }
+let ethersLib = null; try { ethersLib = require("ethers"); } catch { /* wallet auth unavailable */ }
+const SIG_WINDOW_MS = 5 * 60 * 1000;
+const walletPinHits = new Map();
+function walletPinLimited(addr) { const now = Date.now(); const a = (walletPinHits.get(addr) || []).filter(t => now - t < RATE_WINDOW); a.push(now); walletPinHits.set(addr, a); return a.length > PIN_RATE_MAX; }
+function walletAuthorised(req) {
+  if (!ethersLib) return { ok: false, error: "Wallet auth misconfigured on server (ethers missing)" };
+  const addr = String(req.headers["x-wallet-address"] || "");
+  const sig = String(req.headers["x-wallet-signature"] || "");
+  const ts = Number(req.headers["x-wallet-timestamp"] || 0);
+  if (!/^0x[0-9a-fA-F]{40}$/.test(addr) || !sig || !ts) return { ok: false, error: "Missing wallet signature headers" };
+  if (Math.abs(Date.now() - ts) > SIG_WINDOW_MS) return { ok: false, error: "Signature expired - sign again" };
+  let recovered; try { recovered = ethersLib.verifyMessage(`decentralized-identity-ipfs-pin:${ts}`, sig); } catch { return { ok: false, error: "Invalid signature" }; }
+  if (recovered.toLowerCase() !== addr.toLowerCase()) return { ok: false, error: "Signature does not match wallet address" };
+  if (walletPinLimited(addr.toLowerCase())) return { ok: false, error: "Wallet pin rate limit exceeded", limited: true };
+  return { ok: true, address: addr };
+}
+function apiKeyAuthorised(req) { if (!PROXY_API_KEY) return false; const given = req.headers["x-api-key"] || ""; const a = Buffer.from(String(given)), b = Buffer.from(PROXY_API_KEY); return a.length === b.length && cryptoTl.timingSafeEqual(a, b); }
+function authorised(req) {
+  if (!WALLET_AUTH && !PROXY_API_KEY) return { ok: true };               // dev mode only (warned at startup)
+  if (apiKeyAuthorised(req)) return { ok: true };                        // server-to-server
+  if (WALLET_AUTH) return walletAuthorised(req);                         // browser wallet signature
+  return { ok: false, error: "Missing or invalid proxy API key" };
+}
+if (!WALLET_AUTH && !PROXY_API_KEY) console.warn("WARNING: neither WALLET_AUTH nor PROXY_API_KEY is set - /pin is UNAUTHENTICATED. Set WALLET_AUTH=1 in production.");
+if (WALLET_AUTH && !ethersLib) console.warn("WARNING: WALLET_AUTH=1 but the ethers package is not installed - wallet auth will fail. Run npm install in server/.");
+function cors(req, res) { const o = req.headers.origin; if (o && ORIGINS.includes(o)) res.setHeader("Access-Control-Allow-Origin", o); res.setHeader("Access-Control-Allow-Headers", "Content-Type, x-api-key, x-wallet-address, x-wallet-signature, x-wallet-timestamp"); res.setHeader("Access-Control-Allow-Methods", "POST,GET,OPTIONS"); }
 function json(res, code, obj) { res.writeHead(code, { "Content-Type": "application/json" }); res.end(JSON.stringify(obj)); }
 function validEnvelope(e) {
   if (!e || typeof e !== "object") return "envelope must be an object";
@@ -63,9 +94,9 @@ http.createServer((req, res) => {
   if (req.method === "OPTIONS") return res.writeHead(204).end();
   const ip = req.socket.remoteAddress || "unknown";
   if (rateLimited(ip)) { res.setHeader("Retry-After", String(Math.ceil(RATE_WINDOW / 1000))); return json(res, 429, { error: "Rate limit exceeded" }); }
-  if (req.method === "GET" && req.url === "/health") return json(res, 200, { ok: true, pinataConfigured: Boolean(process.env.PINATA_JWT), localStoreMode: LOCAL });
+  if (req.method === "GET" && req.url === "/health") return json(res, 200, { ok: true, pinataConfigured: Boolean(process.env.PINATA_JWT), localStoreMode: LOCAL, walletAuth: WALLET_AUTH });
   if (req.method === "POST" && req.url === "/pin") {
-    if (!authorised(req)) return json(res, 401, { error: "Missing or invalid proxy API key" });
+    const auth = authorised(req); if (!auth.ok) { if (auth.limited) { res.setHeader("Retry-After", String(Math.ceil(RATE_WINDOW / 1000))); return json(res, 429, { error: auth.error }); } return json(res, 401, { error: auth.error || "Unauthorised" }); }
     if (pinLimited(ip)) { res.setHeader("Retry-After", String(Math.ceil(RATE_WINDOW / 1000))); return json(res, 429, { error: "Pin rate limit exceeded" }); }
     if (pinQuotaExceeded(ip)) { res.setHeader("Retry-After", "3600"); return json(res, 429, { error: "Daily pin quota exceeded" }); }
     let body = "", tooBig = false, responded = false;
