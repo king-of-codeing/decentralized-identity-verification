@@ -131,12 +131,17 @@ export default function VerifierDashboard({ account, chainId, setMsg }) {
 
     <section className="section">
       <h2>Look up a subject</h2>
-      <p className="lede">Verification and revocation are <b>real on-chain transactions</b> enforcing the contract state machine (Pending → Verified → Revoked). They fail unless your wallet is an authorised verifier.</p>
+      <p className="lede">Look up a subject by wallet address to see their on-chain identity status.</p>
+      <Collapsible small title="How this works">
+        <p>Verification and revocation are <b>real on-chain transactions</b> enforcing the contract state machine (Pending → Verified → Revoked). They fail unless your wallet is an authorised verifier.</p>
+        <p>Subjects cannot issue trusted credentials to themselves — a self-signed credential fails the trust check, because the contract records who issued each credential and the checker compares it with the credential's issuer.</p>
+      </Collapsible>
       <div className="row" style={{marginTop:0}}>
         <div className="field" style={{flex:1, minWidth:240}}><input className="mono" placeholder="0x… subject wallet address" value={target} onChange={e=>setTarget(e.target.value)} aria-label="Subject wallet address" aria-invalid={validAddr === false}/>
         {validAddr === false && <div className="hint" style={{color:"var(--danger)"}}>That doesn't look like a valid Ethereum address yet.</div>}</div>
-        <button className={"btn-block" + (!found ? " primary" : "")} onClick={lookup} disabled={busy==="lookup" || validAddr !== true}>{busy==="lookup" ? "Looking up…" : "Look up identity"}</button>
-        {found && <button className="btn-block" onClick={lookUpAnother}>Look up another</button>}
+        {found
+          ? <button className="btn-block" onClick={lookUpAnother}>Look up another</button>
+          : <button className="btn-block primary" onClick={lookup} disabled={busy==="lookup" || validAddr !== true}>{busy==="lookup" ? "Looking up…" : "Look up identity"}</button>}
       </div>
       {found && <>
         <dl className="kv" style={{marginTop:20}}>
@@ -163,7 +168,7 @@ export default function VerifierDashboard({ account, chainId, setMsg }) {
         </div>
 
         <h3>Issue a verification credential</h3>
-        <p className="lede">You sign the credential with your verifier wallet; the contract records its issuance and revocation status. Subjects cannot issue trusted credentials to themselves — a self-signed credential fails the trust check.</p>
+        <p className="lede">Sign a verification credential for this subject; the contract records its issuance and revocation status.</p>
         <dl className="kv">
           <dt>Subject</dt><dd><Addr value={target} head={10} tail={8} /></dd>
           <dt>Credential type</dt><dd>IdentityVerificationCredential</dd>
@@ -199,7 +204,7 @@ export default function VerifierDashboard({ account, chainId, setMsg }) {
     </section>
 
     <Collapsible title="Subject's history" defaultOpen={typeof window !== "undefined" && window.innerWidth > 640}>
-      {!hist.length ? <div className="empty"><b>No activity yet.</b><br/>Look up a subject to see their on-chain verification history.</div> : <ul className="history">{hist.map((h,i)=><li key={i}><span className="h-status"><StatusPill status={h.status} /></span><span className="h-note">{h.note}</span><span className="h-meta">{new Date(h.at).toLocaleString()} · by {String(h.by).slice(0,12)}…</span></li>)}</ul>}
+      {!hist.length ? <p className="empty-line">No activity yet.</p> : <ul className="history">{hist.map((h,i)=><li key={i}><span className="h-status"><StatusPill status={h.status} /></span><span className="h-note">{h.note}</span><span className="h-meta">{new Date(h.at).toLocaleString()} · by {String(h.by).slice(0,12)}…</span></li>)}</ul>}
       {histAsc.length < histTotal && <div className="row"><button onClick={()=>loadSubjectHistory(target, histAsc.length)}>Load more history ({histAsc.length} of {histTotal})</button></div>}
     </Collapsible>
   </>);
