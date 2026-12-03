@@ -189,7 +189,7 @@ export default function VerifierDashboard({ account, chainId, setMsg }) {
               ? <button className="danger" onClick={()=>setConfirmRevokeVC(true)} disabled={!!busy}>Revoke this credential…</button>
               : <><button className="danger confirm" onClick={revokeVC} disabled={!!busy}>Confirm credential revocation</button>
                 <button className="ghost" onClick={()=>setConfirmRevokeVC(false)}>Cancel</button></>}
-          </div>}
+          </div>
           {confirmRevokeVC && <p className="confirm-note">This is recorded on-chain and cannot be undone. Every future trust check on this credential will fail.</p>}
         </div>}
         </>}
