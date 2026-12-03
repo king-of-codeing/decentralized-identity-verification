@@ -12,7 +12,7 @@ export default function UserDashboard({ account, chainId, profile, setProfile, h
   const [form, setForm] = useState({ fullName:"", email:"", country:"", docType:"Passport", docNumber:"" });
   const [busy, setBusy] = useState(""); const [keyReady, setKeyReady] = useState(hasKey());
   const [envelope, setEnvelope] = useState(null); const [locked, setLocked] = useState(null); // {cid,status} when metadata can't be decrypted yet
-  const [vcText, setVcText] = useState(""); const [vcResult, setVcResult] = useState("");
+  const [vcText, setVcText] = useState(""); const [vcResult, setVcResult] = useState(null);
   const [backupPw, setBackupPw] = useState("");
   const PAGE = 5; const [chainHist, setChainHist] = useState([]); const [histTotal, setHistTotal] = useState(0); const [demoVisible, setDemoVisible] = useState(PAGE);
   const prevAccount = useRef("");
@@ -99,57 +99,116 @@ export default function UserDashboard({ account, chainId, profile, setProfile, h
   async function checkVC() {
     try { const vc = JSON.parse(vcText);
       const r = await verifyCredentialTrust(vc, onChain ? await readContract() : null);
-      setVcResult(`Signature: ${r.signatureValid ? "VALID ✓" : "INVALID ✗"}  ·  Complete trust: ${r.trusted ? "TRUSTED ✓" : "NOT TRUSTED ✗"} — ${r.reasons.join("; ")}${r.onChain ? ` (on-chain status: ${r.onChain.status})` : ""}`);
-    } catch (e) { setVcResult("✗ " + e.message); }
+      setVcResult(r);
+    } catch (e) { setVcResult({ error: e.message }); }
   }
 
   const shown = profile || (locked ? { fullName: "(encrypted — import key to view)", ipfsCid: locked.ipfsCid, metadataHash: locked.metadataHash, status: locked.status } : null);
-  return (<>
-    <section className="card"><h2>1. Encryption key</h2>
-      <p>Your identity metadata is encrypted with <b>AES-256-GCM</b> in your browser before upload. The key is held <b>only in memory</b>, never in local/session storage.</p>
-      <div className="row"><button onClick={makeKey}>Generate key + download backup</button>
-      <label className="filebtn">Import key backup<input type="file" hidden onChange={loadKeyFile}/></label>
-      <span>{keyReady ? "Key loaded ✓" : "No key loaded"}</span></div>
-      <div className="row"><input type="password" placeholder="Backup password (optional, for protected backup)" value={backupPw} onChange={e=>setBackupPw(e.target.value)}/>
-      <button onClick={downloadProtectedBackup}>Download password-protected backup</button></div>
-      <p><small>Protected backups use PBKDF2-HMAC-SHA256 (250,000 iterations) + AES-256-GCM. The password is used only in this moment — it is never stored. To import a protected backup: type the password, then choose the backup file.</small></p>
-      <p><small>Recovery limitation: lose the backup file and the encrypted metadata is unrecoverable — by design. On-chain status/history are unaffected.</small></p>
-    </section>
 
-    <section className="card"><h2>2. Create your identity (encrypted)</h2>
+  // The single recommended next action, derived from real state only.
+  const next = !account
+    ? { title: "Connect your wallet", text: "Your wallet is your identity. Connect MetaMask on Sepolia to begin.", action: null }
+    : !keyReady
+    ? { title: "Load your encryption key", text: "Generate a new key (a backup file downloads automatically) or import an existing backup. Nothing is uploaded before it is encrypted.", action: "key" }
+    : !shown
+    ? { title: "Create your encrypted identity", text: "Fill in your details below. They are encrypted in this browser before anything leaves it.", action: "create" }
+    : shown.status === "Pending"
+    ? { title: "Waiting for a verifier", text: "Your identity is registered and pending. An authorised verifier must verify it before credentials can be issued.", action: null }
+    : shown.status === "Verified"
+    ? { title: "Identity verified", text: "Your identity is verified on-chain. Verifiers can now issue credentials to your DID.", action: null }
+    : { title: "Identity " + (shown.status || "").toLowerCase(), text: "Your current on-chain status is shown in your profile below.", action: null };
+
+  const stepState = (n) => { // 1 key, 2 details, 3 register
+    if (n === 1) return keyReady ? "done" : "now";
+    if (n === 2) return shown ? "done" : keyReady ? "now" : "";
+    return shown ? "done" : "";
+  };
+
+  return (<>
+    <div className="next-action">
+      <div className="na-text"><b>Next: {next.title}</b><span>{next.text}</span></div>
+      {next.action === "key" && <a href="#key-management"><button className="primary">Go to key &amp; recovery</button></a>}
+      {next.action === "create" && <a href="#create-identity"><button className="primary">Create encrypted identity</button></a>}
+    </div>
+
+    <section className="section" id="create-identity">
+      <h2>Create your identity</h2>
+      <p className="lede">Your details are encrypted with AES-256-GCM in this browser, the ciphertext is stored on IPFS, and only its hash and your status are recorded on Ethereum.</p>
+      <div className="steps" aria-hidden="true">
+        <div className={"step " + stepState(1)}><span className="n">{stepState(1) === "done" ? "✓" : "1"}</span> Encryption key<span className="sep"></span></div>
+        <div className={"step " + stepState(2)}><span className="n">{stepState(2) === "done" ? "✓" : "2"}</span> Your details<span className="sep"></span></div>
+        <div className={"step " + stepState(3)}><span className="n">{stepState(3) === "done" ? "✓" : "3"}</span> Encrypt &amp; register</div>
+      </div>
       <form onSubmit={register}>
-        <input required placeholder="Full name" value={form.fullName} onChange={e=>setForm({...form,fullName:e.target.value})}/>
-        <input required type="email" placeholder="Email" value={form.email} onChange={e=>setForm({...form,email:e.target.value})}/>
-        <input required placeholder="Country" value={form.country} onChange={e=>setForm({...form,country:e.target.value})}/>
-        <select value={form.docType} onChange={e=>setForm({...form,docType:e.target.value})}><option>Passport</option><option>National ID</option><option>Driving Licence</option></select>
-        <input required placeholder="Document number (hashed locally, never stored raw)" value={form.docNumber} onChange={e=>setForm({...form,docNumber:e.target.value})}/>
-        <button disabled={busy==="register"}>{busy==="register" ? "Encrypting & uploading…" : onChain ? "Encrypt + Register (on-chain tx)" : "Encrypt + Register (demo)"}</button>
+        <div className="form-grid">
+          <div className="field"><label htmlFor="f-name">Full name</label><input id="f-name" required placeholder="e.g. Asha Kumar" value={form.fullName} onChange={e=>setForm({...form,fullName:e.target.value})}/></div>
+          <div className="field"><label htmlFor="f-email">Email</label><input id="f-email" required type="email" placeholder="you@example.com" value={form.email} onChange={e=>setForm({...form,email:e.target.value})}/></div>
+          <div className="field"><label htmlFor="f-country">Country</label><input id="f-country" required placeholder="e.g. India" value={form.country} onChange={e=>setForm({...form,country:e.target.value})}/></div>
+          <div className="field"><label htmlFor="f-doctype">Document type</label><select id="f-doctype" value={form.docType} onChange={e=>setForm({...form,docType:e.target.value})}><option>Passport</option><option>National ID</option><option>Driving Licence</option></select></div>
+        </div>
+        <div className="field"><label htmlFor="f-docnum">Document number</label><input id="f-docnum" required placeholder="Document number" value={form.docNumber} onChange={e=>setForm({...form,docNumber:e.target.value})}/><div className="hint">Hashed locally in your browser. The number itself is never stored or sent anywhere.</div></div>
+        <div className="row"><button className="primary" disabled={busy==="register"}>{busy==="register" ? "Working — follow the prompts in MetaMask…" : onChain ? "Create encrypted identity" : "Create encrypted identity (demo)"}</button></div>
       </form>
       {!proxyConfigured() && onChain && <p><small>No IPFS proxy configured (VITE_IPFS_PROXY_URL) — on-chain registration will stop rather than upload plaintext or skip IPFS.</small></p>}
     </section>
 
-    <section className="card"><h2>3. Your profile & DID</h2>
-      {!shown ? <p>No identity loaded yet. Connect your wallet — an existing identity is restored automatically from the contract + IPFS.</p> : <>
-        <p><b>{shown.fullName}</b>{shown.email ? ` · ${shown.email}` : ""}</p>
-        <p>Status: <span className={"badge "+(shown.status||"").toLowerCase()}>{shown.status}</span></p>
-        <p className="mono">DID: {did}</p>
-        <p className="mono">IPFS CID: {shown.ipfsCid}</p>
-        <p className="mono">Ciphertext hash: {String(shown.metadataHash||"").slice(0,26)}…</p>
-        <div className="row"><button onClick={()=>download(didDocument(account, chainId||1), "did-document.json")}>Download DID Document</button>
+    <section className="section">
+      <h2>Your profile</h2>
+      {!shown ? <div className="empty">No identity loaded yet. Connect your wallet — an existing identity is restored automatically from the contract and IPFS.</div> : <>
+        <p className="profile-name">{shown.fullName}</p>
+        <dl className="kv">
+          <dt>Status</dt><dd><span className={"badge "+(shown.status||"").toLowerCase()}>{shown.status}</span></dd>
+          {shown.email ? <><dt>Email</dt><dd>{shown.email}</dd></> : null}
+          {shown.country ? <><dt>Country</dt><dd>{shown.country}</dd></> : null}
+          <dt>Your DID</dt><dd className="mono">{did}</dd>
+          <dt>IPFS CID</dt><dd className="mono">{shown.ipfsCid}</dd>
+          <dt>Ciphertext hash</dt><dd className="mono">{String(shown.metadataHash||"").slice(0,26)}…</dd>
+        </dl>
+        <div className="row"><button onClick={()=>download(didDocument(account, chainId||1), "did-document.json")}>Download DID document</button>
         <button onClick={async()=>{ try { const r = await resolveDID(did, onChain ? await browserProvider() : null); download(r, "did-resolution.json"); } catch(e){ setMsg("DID resolution failed: " + e.message); } }}>Resolve DID (local resolver)</button></div>
       </>}
     </section>
 
-    <section className="card"><h2>4. Verification history</h2>
-      {!history.length ? <p>No events yet.</p> : <ul className="timeline">{(onChain ? history : history.slice(0, demoVisible)).map((h,i)=><li key={i}><b>{h.status}</b> — {h.note}<br/><small>{new Date(h.at).toLocaleString()} · by {String(h.by).slice(0,12)}…</small></li>)}</ul>}
+    <section className="section">
+      <h2>Verification history</h2>
+      {!history.length ? <div className="empty">No events yet. Registration, verification, and revocation events will appear here.</div> : <ul className="history">{(onChain ? history : history.slice(0, demoVisible)).map((h,i)=><li key={i}><span className="h-status">{h.status}</span><span className="h-note">{h.note}</span><span className="h-meta">{new Date(h.at).toLocaleString()} · by {String(h.by).slice(0,12)}…</span></li>)}</ul>}
       {onChain && chainHist.length < histTotal && <div className="row"><button onClick={()=>loadHistoryPage(account, chainHist.length)}>Load more history ({chainHist.length} of {histTotal})</button></div>}
       {!onChain && demoVisible < history.length && <div className="row"><button onClick={()=>setDemoVisible(v=>v+PAGE)}>Load more history ({demoVisible} of {history.length})</button></div>}
     </section>
 
-    <section className="card"><h2>5. Check a Verifiable Credential</h2>
-      <p>Paste a credential issued to you by a verifier. <b>Signature validity</b> and <b>complete trust</b> are reported separately: trust additionally requires on-chain status <b>Active</b> (Unknown/Revoked = not trusted) and the on-chain issuer/subject matching the credential and its signature.</p>
-      <textarea rows={5} style={{width:"100%"}} placeholder='{"@context": …}' value={vcText} onChange={e=>setVcText(e.target.value)}/>
-      <div className="row"><button onClick={checkVC}>Verify credential</button></div>{vcResult && <p>{vcResult}</p>}
+    <section className="section">
+      <h2>Check a credential</h2>
+      <p className="lede">Paste a Verifiable Credential issued to you. Two different questions are answered separately: <b>is the signature valid?</b> and <b>should this credential be trusted?</b> Trust also requires the on-chain status to be Active — Unknown or Revoked credentials are not trusted, however good the signature is — and the on-chain issuer and subject must match the credential.</p>
+      <textarea rows={5} placeholder='{"@context": …}' value={vcText} onChange={e=>setVcText(e.target.value)}/>
+      <div className="row"><button className="primary" onClick={checkVC}>Verify credential</button></div>
+      {vcResult && (vcResult.error
+        ? <div className="trust untrusted"><div className="verdict">Could not check this credential</div><div className="reasons">{vcResult.error}</div></div>
+        : <div className={"trust " + (vcResult.trusted ? "trusted" : "untrusted")}>
+            <div className="verdict">{vcResult.trusted ? "Trusted credential" : "Not trusted"}</div>
+            <div className="checks">
+              <div className="check"><span className="k">Signature</span><span className={"v " + (vcResult.signatureValid ? "good" : "bad")}>{vcResult.signatureValid ? "Valid" : "Invalid"}</span></div>
+              <div className="check"><span className="k">On-chain status</span><span className={"v " + (vcResult.onChain?.status === "Active" ? "good" : vcResult.onChain ? "bad" : "neutral")}>{vcResult.onChain ? vcResult.onChain.status : "Not checked (no contract)"}</span></div>
+              <div className="check"><span className="k">Issuer matches signature &amp; chain record</span><span className={"v " + (vcResult.checks?.onChainIssuerMatchesRecovered && vcResult.checks?.onChainIssuerMatchesCredential ? "good" : "bad")}>{vcResult.checks?.onChainIssuerMatchesRecovered && vcResult.checks?.onChainIssuerMatchesCredential ? "Match" : "Mismatch / unverifiable"}</span></div>
+              <div className="check"><span className="k">Subject matches chain record</span><span className={"v " + (vcResult.checks?.onChainSubjectMatchesCredential ? "good" : "bad")}>{vcResult.checks?.onChainSubjectMatchesCredential ? "Match" : "Mismatch / unverifiable"}</span></div>
+              <div className="check"><span className="k">Not expired</span><span className={"v " + (vcResult.checks?.notExpired ? "good" : "bad")}>{vcResult.checks?.notExpired ? "Within validity" : "Expired or no expiry set"}</span></div>
+            </div>
+            {vcResult.reasons?.length > 0 && <div className="reasons">{vcResult.reasons.join(" · ")}</div>}
+          </div>)}
     </section>
+
+    <details className="disclosure" id="key-management" open={!keyReady}>
+      <summary>Encryption key &amp; recovery <span className="chev">›</span></summary>
+      <div className="body">
+        <p>Your identity metadata is encrypted with <b>AES-256-GCM</b> in your browser before upload. The key is held <b>only in this page's memory</b> — never in local or session storage — so you need a backup file to restore access on another device or after closing this tab.</p>
+        <p><span className="key-state"><span className={"dot " + (keyReady ? "on" : "warn")}></span>{keyReady ? "Key loaded in memory" : "No key loaded"}</span></p>
+        <div className="row"><button className="primary" onClick={makeKey}>Generate key + download backup</button>
+        <label className="filebtn">Import recovery key<input type="file" hidden onChange={loadKeyFile}/></label></div>
+        <h3>Password-protected backup</h3>
+        <p>Optionally, protect the backup with a password (PBKDF2-HMAC-SHA256, 250,000 iterations + AES-256-GCM). The password is used only in this moment and never stored. To import a protected backup later: type the password here first, then choose the backup file above.</p>
+        <div className="row"><input type="password" style={{maxWidth:320}} placeholder="Backup password" value={backupPw} onChange={e=>setBackupPw(e.target.value)}/>
+        <button onClick={downloadProtectedBackup}>Download password-protected backup</button></div>
+        <p><small><b>Recovery limitation:</b> either backup restores access — the plain key file on its own, or the protected backup file plus its password. Lose both the file and (where applicable) the password, and the encrypted metadata is unrecoverable — by design. Your on-chain status and history are unaffected.</small></p>
+      </div>
+    </details>
   </>);
 }

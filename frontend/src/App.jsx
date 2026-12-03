@@ -2,8 +2,10 @@ import { useEffect, useState } from "react";
 import UserDashboard from "./components/UserDashboard.jsx";
 import VerifierDashboard from "./components/VerifierDashboard.jsx";
 import { hasContract, CONTRACT_ADDRESS, currentChainId } from "./lib/contract";
+import { proxyConfigured } from "./lib/ipfs";
 
 const LS = "did-demo-state-v2";
+const EXPECTED_CHAIN = 11155111; // Sepolia
 export default function App() {
   const [account, setAccount] = useState("");
   const [chainId, setChainId] = useState(1);
@@ -20,15 +22,34 @@ export default function App() {
   }
   useEffect(()=>{ if (window.ethereum?.on) { const f = (a)=>setAccount(a[0]||""); window.ethereum.on("accountsChanged", f); return ()=>window.ethereum.removeListener?.("accountsChanged", f); } },[]);
 
+  const wrongNetwork = Boolean(account && hasContract() && chainId && chainId !== EXPECTED_CHAIN);
+  const short = (a) => a ? a.slice(0,6)+"…"+a.slice(-4) : "";
+
   return (<div className="wrap">
-    <header><div><h1>🪪 Decentralized Identity Verification</h1><p>Ethereum + IPFS — only hashes on-chain, documents never stored raw.</p></div>
-    <button onClick={connect}>{account ? account.slice(0,6)+"…"+account.slice(-4) : "Connect MetaMask"}</button></header>
+    <header className="topbar">
+      <div className="wordmark">Decentralized Identity <span>Verification</span></div>
+      <button className="wallet-btn" onClick={connect}>{account ? short(account) : "Connect MetaMask"}</button>
+    </header>
+
+    <div className="intro">
+      <h1>Create, encrypt, store, and verify digital identities.</h1>
+      <p>Your identity is encrypted in this browser, stored on IPFS, and anchored to Ethereum. Only a hash and the verification status go on-chain — documents never do.</p>
+    </div>
+
+    <div className="statusbar" aria-label="System status">
+      <div className="stat"><span className={"dot " + (account ? "on" : "off")}></span><b>Wallet</b><span className="val">{account ? short(account) : "not connected"}</span></div>
+      <div className="stat"><span className={"dot " + (!account ? "off" : wrongNetwork ? "warn" : "on")}></span><b>Network</b><span className="val">{account ? (chainId === EXPECTED_CHAIN ? "Sepolia" : "chain " + chainId) : "—"}</span></div>
+      <div className="stat"><span className={"dot " + (hasContract() ? "on" : "warn")}></span><b>Contract</b><span className="val">{hasContract() ? short(CONTRACT_ADDRESS) : "not configured (demo)"}</span></div>
+      <div className="stat"><span className={"dot " + (proxyConfigured() ? "on" : "warn")}></span><b>IPFS proxy</b><span className="val">{proxyConfigured() ? "connected" : "not configured"}</span></div>
+    </div>
+
     {!hasContract()
-      ? <div className="banner"><b>Demo mode:</b> no contract address configured (<code>VITE_CONTRACT_ADDRESS</code> is empty), so registrations are local-only and no blockchain transaction is sent. Verifier actions are disabled in demo mode — they are real transactions. Deploy the contract to go on-chain.</div>
-      : <div className="banner ok">On-chain mode: contract {CONTRACT_ADDRESS.slice(0,8)}… — actions send real transactions via MetaMask.</div>}
-    <nav className="tabs"><button className={tab==="user"?"active":""} onClick={()=>setTab("user")}>User Dashboard</button>
-    <button className={tab==="verifier"?"active":""} onClick={()=>setTab("verifier")}>Verifier Dashboard</button></nav>
-    {msg && <div className="msg">{msg}</div>}
+      ? <div className="notice"><b>Demo mode.</b> No contract address is configured (<code>VITE_CONTRACT_ADDRESS</code> is empty), so registrations stay local and no blockchain transaction is sent. Verifier actions are disabled in demo mode — they are real transactions. Deploy the contract to go on-chain.</div>
+      : <div className="notice ok"><b>On-chain mode.</b> Contract {CONTRACT_ADDRESS.slice(0,8)}… on Sepolia — actions send real transactions via MetaMask.</div>}
+    {wrongNetwork && <div className="warnbar"><b>Wrong network.</b> Your wallet is on chain {chainId}, but this app is configured for Sepolia ({EXPECTED_CHAIN}). Switch networks in MetaMask before transacting — transactions on the wrong network will fail or be meaningless.</div>}
+    <nav className="tabs"><button className={tab==="user"?"active":""} onClick={()=>setTab("user")}>Your identity</button>
+    <button className={tab==="verifier"?"active":""} onClick={()=>setTab("verifier")}>Verifier</button></nav>
+    {msg && <div className="msg" role="status">{msg}</div>}
     <main>{tab==="user"
       ? <UserDashboard account={account} chainId={chainId} profile={profile} setProfile={setProfile} history={history} setHistory={setHistory} setMsg={setMsg}/>
       : <VerifierDashboard account={account} chainId={chainId} setMsg={setMsg}/>}</main>
