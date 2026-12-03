@@ -1,4 +1,4 @@
-import { Addr } from "./ui.jsx";
+import { Addr, shortMiddle } from "./ui.jsx";
 
 // The credential verdict card, shared by the user and verifier views.
 // Presentation only: every value comes from the existing verifyCredentialTrust /
@@ -12,6 +12,7 @@ function Row({ label, value, state }) {
   </div>);
 }
 const fmtDate = (d) => { try { return new Date(d).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }); } catch { return "—"; } };
+const addrOf = (did) => { const m = String(did || "").match(/(0x[0-9a-fA-F]{40})\s*$/); return m ? m[1] : String(did || ""); };
 
 export default function TrustVerdict({ vc, result }) {
   if (!result) return null;
@@ -47,12 +48,16 @@ export default function TrustVerdict({ vc, result }) {
     headline = "Not trusted";
   }
   const c = result.checks || {};
+  // Omit the reasons list when it only repeats what the headline already says:
+  // a single reason on a Trusted / Revoked / Unknown verdict adds nothing.
+  const reasons = result.reasons || [];
+  const showReasons = reasons.length > 1 || (reasons.length === 1 && !result.trusted && status !== "Revoked" && status !== "Unknown");
   return (<div className={"trust " + tone}>
     <div className="verdict">{headline}</div>
     {sub && <p className="verdict-sub">{sub}</p>}
     {vc && <dl className="kv verdict-meta">
-      <dt>Issuer</dt><dd><Addr value={vc.issuer} head={18} tail={10} /></dd>
-      <dt>Subject</dt><dd><Addr value={vc.credentialSubject?.id} head={18} tail={10} /></dd>
+      <dt>Issuer</dt><dd><Addr value={addrOf(vc.issuer)} head={10} tail={8} /><span className="did-line">DID <Addr value={vc.issuer} head={16} tail={8} /></span></dd>
+      <dt>Subject</dt><dd><Addr value={addrOf(vc.credentialSubject?.id)} head={10} tail={8} /><span className="did-line">DID <Addr value={vc.credentialSubject?.id} head={16} tail={8} /></span></dd>
       <dt>Issued</dt><dd>{fmtDate(vc.issuanceDate)}</dd>
       <dt>Expires</dt><dd>{vc.expirationDate ? fmtDate(vc.expirationDate) : "No expiry in credential"}</dd>
     </dl>}
@@ -63,6 +68,6 @@ export default function TrustVerdict({ vc, result }) {
       <Row label="Subject match" value={c.onChainSubjectMatchesCredential ? "Match" : "Mismatch / unverifiable"} state={c.onChainSubjectMatchesCredential ? "good" : "bad"} />
       <Row label="Expiry" value={c.notExpired ? "Within validity" : "Expired or no expiry set"} state={c.notExpired ? "good" : "bad"} />
     </div>
-    {result.reasons?.length > 0 && <ul className="reasons">{result.reasons.map((r, i) => <li key={i}>{r}</li>)}</ul>}
+    {showReasons && <ul className="reasons">{reasons.map((r, i) => <li key={i}>{r}</li>)}</ul>}
   </div>);
 }

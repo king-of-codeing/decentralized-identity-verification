@@ -4,7 +4,7 @@ import { generateKey, importKey, hasKey, forgetKey, encryptPayload, decryptPaylo
 import { hasContract, writeContract, readContract, browserProvider, walletSigner, STATUS } from "../lib/contract";
 import { didForAddress, didDocument, resolveDID } from "../lib/did";
 import { verifyCredentialTrust } from "../lib/vc";
-import { Addr, StatusPill, Progress, humanErr } from "./ui.jsx";
+import { Addr, StatusPill, Progress, humanErr, Collapsible, CopyBtn } from "./ui.jsx";
 import TrustVerdict from "./TrustVerdict.jsx";
 
 const demoKey = (acct) => "did-demo-envelope-" + (acct || "").toLowerCase();
@@ -27,6 +27,8 @@ export default function UserDashboard({ account, chainId, profile, setProfile, h
   const [restoreState, setRestoreState] = useState("idle"); // idle | loading | error | done
   const [fetchError, setFetchError] = useState(null); // { pub, detail }
   const [prog, setProg] = useState(null); // { active, done, failed, txHash, detail }
+  const [keyAlert, setKeyAlert] = useState(false);
+  const [keyOpen, setKeyOpen] = useState(false);
   const PAGE = 5; const [chainHist, setChainHist] = useState([]); const [histTotal, setHistTotal] = useState(0); const [demoVisible, setDemoVisible] = useState(PAGE);
   const prevAccount = useRef("");
   const onChain = hasContract();
@@ -52,14 +54,14 @@ export default function UserDashboard({ account, chainId, profile, setProfile, h
       let env = null;
       try { env = await fetchFromIPFS(idn.ipfsCid); }
       catch (e) {
-        // Situation 2 of 3: identity exists on-chain, but the encrypted profile could not be fetched.
-        setFetchError({ pub, detail: e.message }); setRestoreState("error");
-        setMsg("Identity found on-chain."); return;
+        // One message for this condition: the error card below (with Retry) is the
+        // only surface. No global message, no Next panel.
+        setFetchError({ pub, detail: e.message }); setRestoreState("error"); setMsg(""); return;
       }
       setEnvelope(env);
-      if (hasKey()) { try { const data = await decryptPayload(env); setProfile({ ...pub, fullName: data.name, email: data.email, country: data.country }); setLocked(null); setRestoreState("done"); setMsg("Identity found on-chain — profile restored and decrypted ✓"); return; } catch { /* fall through to locked */ } }
-      // Situation 3 of 3: fetched fine, but locked until the key is imported.
-      setLocked(pub); setProfile(null); setRestoreState("done"); setMsg("Identity found on-chain. Import your recovery key to view your profile.");
+      if (hasKey()) { try { const data = await decryptPayload(env); setProfile({ ...pub, fullName: data.name, email: data.email, country: data.country }); setLocked(null); setRestoreState("done"); setMsg("Profile restored from chain + IPFS and decrypted ✓"); return; } catch { /* fall through to locked */ } }
+      // Locked state: fetched fine, awaiting the key. Its wording lives in the Next panel.
+      setLocked(pub); setProfile(null); setRestoreState("done"); setMsg("");
     } catch (e) { setRestoreState("idle"); setMsg("Restore failed: " + (e.reason || e.message)); }
   }
 
@@ -71,7 +73,7 @@ export default function UserDashboard({ account, chainId, profile, setProfile, h
     setChainHist(prev => { const next = reset ? mapped : [...prev, ...mapped]; setHistory([...next].reverse()); return next; });
   }
 
-  async function makeKey() { const raw = await generateKey(); setKeyReady(true); download(raw, "identity-encryption-key-BACKUP.txt", "text/plain"); setMsg("Encryption key generated and downloaded as a backup file. KEEP IT SAFE: if you lose it, your encrypted IPFS metadata can never be decrypted. The key lives only in this page's memory — it is not stored anywhere."); }
+  async function makeKey() { const raw = await generateKey(); setKeyReady(true); download(raw, "identity-encryption-key-BACKUP.txt", "text/plain"); setKeyAlert(true); }
   async function downloadProtectedBackup() {
     try { const backup = await exportKeyWithPassword(backupPw); download(backup, "identity-key-PASSWORD-PROTECTED-backup.json"); setMsg("Password-protected key backup downloaded (PBKDF2-HMAC-SHA256, 250k iterations + AES-256-GCM). Neither the key nor your password was stored anywhere."); }
     catch (err) { setMsg("Protected backup failed: " + err.message); }
@@ -136,32 +138,18 @@ export default function UserDashboard({ account, chainId, profile, setProfile, h
   const shown = profile || (locked ? { fullName: "(encrypted — import key to view)", ipfsCid: locked.ipfsCid, metadataHash: locked.metadataHash, status: locked.status } : null)
     || (fetchError ? { fullName: "(encrypted profile not loaded)", ipfsCid: fetchError.pub.ipfsCid, metadataHash: fetchError.pub.metadataHash, status: fetchError.pub.status } : null);
   const registered = Boolean(shown);
+  const decrypted = Boolean(profile?.fullName && !locked);
 
-  // The single recommended next action, derived from real state only — never contradicts the page.
-  const next = !account
-    ? { kind: "panel", title: "Connect your wallet", text: "Your wallet is your identity. Connect MetaMask on Sepolia to begin.", action: null }
-    : wrongNetwork
-    ? { kind: "panel", title: "Switch to Sepolia", text: `Your wallet is on chain ${chainId}. This app only works on Sepolia (11155111).`, action: "switch" }
-    : restoreState === "loading" && !shown
-    ? { kind: "panel", title: "Checking for your identity", text: "Reading the contract for an identity registered to this wallet…", action: null }
-    : fetchError
-    ? { kind: "panel", title: "Your identity exists, but the profile didn't load", text: "Your on-chain identity was found. The encrypted profile couldn't be fetched — retry below.", action: null }
-    : !shown && !keyReady
-    ? { kind: "panel", title: "Load your encryption key", text: "Generate a new key (a backup file downloads automatically) or import an existing backup. Nothing is uploaded before it is encrypted.", action: "key" }
-    : !shown
-    ? { kind: "panel", title: "Create your encrypted identity", text: "Fill in your details below. They are encrypted in this browser before anything leaves it.", action: "create" }
-    : locked
-    ? { kind: "panel", title: "Import your recovery key to view your profile", text: "Your identity is on-chain and your encrypted profile was fetched. Only your key can decrypt it.", action: "key" }
-    : shown.status === "Pending"
-    ? { kind: "panel", title: "Waiting for a verifier", text: "Your identity is registered and pending. An authorised verifier must verify it before credentials can be issued.", action: null }
-    : shown.status === "Verified"
-    ? { kind: "quiet", title: "Your identity is verified", text: "", action: null }
-    : { kind: "panel", title: "Identity " + (shown.status || "").toLowerCase(), text: "Your current on-chain status is shown in your profile below.", action: null };
-
-  async function switchNetwork() {
-    try { await window.ethereum.request({ method: "wallet_switchEthereumChain", params: [{ chainId: "0xaa36a7" }] }); }
-    catch (e) { setMsg(humanErr(e).plain); }
-  }
+  // Next panel: text only, derived from real state, and hidden when the thing it
+  // points at is already on screen (the create form) or replaced by the error card.
+  const next = fetchError ? null
+    : wrongNetwork ? { kind: "panel", title: "Switch to Sepolia", text: `Your wallet is on chain ${chainId}. This app only works on Sepolia (11155111) — switch networks in MetaMask to continue.` }
+    : restoreState === "loading" && !shown ? { kind: "panel", title: "Checking for your identity", text: "Reading the contract for an identity registered to this wallet…" }
+    : !shown ? null
+    : locked ? { kind: "panel", title: "Import your recovery key to view your profile", text: "Your identity is on-chain and your encrypted profile was fetched. Only your key can decrypt it — use the key panel below." }
+    : shown.status === "Pending" ? { kind: "panel", title: "Waiting for a verifier", text: "Your identity is registered and pending. An authorised verifier must verify it before credentials can be issued." }
+    : shown.status === "Verified" ? { kind: "quiet" }
+    : { kind: "panel", title: "Identity " + (shown.status || "").toLowerCase(), text: "Your current on-chain status is shown in your profile below." };
 
   const stepState = (n) => { // 1 key, 2 details, 3 register — done / now / upcoming, in order
     if (n === 1) return keyReady ? "done" : "now";
@@ -169,12 +157,18 @@ export default function UserDashboard({ account, chainId, profile, setProfile, h
     return shown ? "done" : busy === "register" ? "now" : "";
   };
 
+  const progRunning = Boolean(prog && (prog.active || prog.failed));
   const createForm = (<>
       <div className="steps" aria-hidden="true">
         <div className={"step " + stepState(1)}><span className="n">{stepState(1) === "done" ? "✓" : "1"}</span> Encryption key<span className="sep"></span></div>
         <div className={"step " + stepState(2)}><span className="n">{stepState(2) === "done" ? "✓" : "2"}</span> Your details<span className="sep"></span></div>
         <div className={"step " + stepState(3)}><span className="n">{stepState(3) === "done" ? "✓" : "3"}</span> Encrypt &amp; register</div>
       </div>
+      {progRunning || (prog && prog.done.includes("confirmed")) ? (<>
+        <Progress stages={REG_STAGES} active={prog.active} done={prog.done} failed={prog.failed} txHash={prog.txHash} title="Registration progress" />
+        {prog.failed && <div className="row"><button onClick={() => setProg(null)}>Edit details and try again</button></div>}
+        {prog.failed && prog.detail && <details className="disclosure" style={{marginTop:12}}><summary style={{fontSize:14, padding:"10px 16px"}}>Show details <span className="chev">›</span></summary><div className="body"><p style={{fontFamily:"IBM Plex Mono, monospace", fontSize:12}}>{prog.detail}</p></div></details>}
+      </>) : (<>
       <form onSubmit={register}>
         <div className="form-grid">
           <div className="field"><label htmlFor="f-name">Full name</label><input id="f-name" required placeholder="e.g. Asha Kumar" value={form.fullName} onChange={e=>setForm({...form,fullName:e.target.value})}/></div>
@@ -183,39 +177,44 @@ export default function UserDashboard({ account, chainId, profile, setProfile, h
           <div className="field"><label htmlFor="f-doctype">Document type</label><select id="f-doctype" value={form.docType} onChange={e=>setForm({...form,docType:e.target.value})}><option>Passport</option><option>National ID</option><option>Driving Licence</option></select></div>
         </div>
         <div className="field"><label htmlFor="f-docnum">Document number</label><input id="f-docnum" required placeholder="Document number" value={form.docNumber} onChange={e=>setForm({...form,docNumber:e.target.value})}/><div className="hint">Hashed locally in your browser. The number itself is never stored or sent anywhere.</div></div>
-        <div className="row"><button disabled={busy==="register"}>{busy==="register" ? "Working — follow the prompts in MetaMask…" : onChain ? "Create encrypted identity" : "Create encrypted identity (demo)"}</button></div>
+        <div className="row"><button className="primary" disabled={busy==="register"}>{onChain ? "Create encrypted identity" : "Create encrypted identity (demo)"}</button></div>
       </form>
-      {prog && <Progress stages={REG_STAGES} active={prog.active} done={prog.done} failed={prog.failed} txHash={prog.txHash} title="Registration progress" />}
-      {prog?.failed && prog.detail && <details className="disclosure" style={{marginTop:12}}><summary style={{fontSize:14, padding:"10px 16px"}}>Show details <span className="chev">›</span></summary><div className="body"><p style={{fontFamily:"IBM Plex Mono, monospace", fontSize:12}}>{prog.detail}</p></div></details>}
       {!proxyConfigured() && onChain && <p><small>No IPFS proxy configured (VITE_IPFS_PROXY_URL) — on-chain registration will stop rather than upload plaintext or skip IPFS.</small></p>}
+      </>)}
   </>);
 
-  const keySection = (
-    <details className="disclosure" id="key-management" open={!keyReady}>
-      <summary>Encryption key &amp; recovery <span className="chev">›</span></summary>
-      <div className="body">
-        <p>Your identity metadata is encrypted with <b>AES-256-GCM</b> in your browser before upload. The key is held <b>only in this page's memory</b> — never in local or session storage — so you need a backup file to restore access on another device or after closing this tab.</p>
-        <p><span className="key-state"><span className={"dot " + (keyReady ? "on" : "warn")}></span>{keyReady ? "Key loaded in memory" : "No key loaded"}</span></p>
-        <div className="row"><button onClick={makeKey}>Generate key + download backup</button>
-        <label className="filebtn">Import recovery key<input type="file" hidden onChange={loadKeyFile}/></label></div>
+  const keyPanel = (
+    <div className="collapse" id="key-management">
+      <div className="collapse-head">
+        <button type="button" className="collapse-toggle" aria-expanded={keyOpen} onClick={() => setKeyOpen(o => !o)}>
+          <span>Encryption key &amp; recovery</span><span className={"chev" + (keyOpen ? " open" : "")} aria-hidden="true">›</span>
+        </button>
+        <span className="key-head-status"><span className={"dot " + (keyReady ? "on" : "warn")}></span>{keyReady ? "Key loaded" : "No key loaded"}</span>
+        <label className={"filebtn" + (locked ? " primary" : "")}>Import recovery key<input type="file" hidden onChange={loadKeyFile}/></label>
+      </div>
+      <p className="key-warn-line">If you lose your key backup, your encrypted profile cannot be recovered — by design.</p>
+      {keyOpen && <div className="collapse-body">
+        <div className="row" style={{marginTop:0}}><button onClick={makeKey}>Generate key + download backup</button></div>
         <h3>Password-protected backup</h3>
-        <p>Optionally, protect the backup with a password (PBKDF2-HMAC-SHA256, 250,000 iterations + AES-256-GCM). The password is used only in this moment and never stored. To import a protected backup later: type the password here first, then choose the backup file above.</p>
+        <p>Protect the backup with a password instead of storing the plain key file. To import a protected backup later: type the password here first, then use “Import recovery key” above.</p>
         <div className="row"><input type="password" style={{maxWidth:320}} placeholder="Backup password" value={backupPw} onChange={e=>setBackupPw(e.target.value)}/>
         <button onClick={downloadProtectedBackup}>Download password-protected backup</button></div>
-        <p><small><b>Recovery limitation:</b> either backup restores access — the plain key file on its own, or the protected backup file plus its password. Lose both the file and (where applicable) the password, and the encrypted metadata is unrecoverable — by design. Your on-chain status and history are unaffected.</small></p>
-      </div>
-    </details>
+        <Collapsible small title="How this works">
+          <p>Your identity metadata is encrypted with <b>AES-256-GCM</b> in your browser before upload. The key is held <b>only in this page's memory</b> — never in local or session storage — so you need a backup file to restore access on another device or after closing this tab.</p>
+          <p>The password-protected backup uses PBKDF2-HMAC-SHA256 (250,000 iterations) + AES-256-GCM. The password is used only in that moment and never stored.</p>
+          <p><b>Recovery limitation:</b> either backup restores access — the plain key file on its own, or the protected backup file plus its password. Lose both the file and (where applicable) the password, and the encrypted metadata is unrecoverable. Your on-chain status and history are unaffected.</p>
+        </Collapsible>
+      </div>}
+    </div>
   );
 
   return (<>
-    {next.kind === "quiet"
+    {keyAlert && <div className="alert-warn" role="alert"><div><b>Back up your key.</b> Your encryption key was generated and downloaded as a backup file. Keep it somewhere safe — if you lose it, your encrypted IPFS metadata can never be decrypted. The key itself lives only in this page's memory and is not stored anywhere.</div><button className="dismiss" onClick={() => setKeyAlert(false)}>Dismiss</button></div>}
+
+    {next?.kind === "quiet"
       ? <div className="next-quiet"><StatusPill status="Verified" /> Your identity is verified. Verifiers can now issue credentials to your DID.</div>
-      : <div className="next-action">
-          <div className="na-text"><b>Next: {next.title}</b><span>{next.text}</span></div>
-          {next.action === "key" && <a href="#key-management"><button className="primary">Import recovery key</button></a>}
-          {next.action === "create" && <a href="#create-identity"><button className="primary">Create encrypted identity</button></a>}
-          {next.action === "switch" && <button className="primary" onClick={switchNetwork}>Switch to Sepolia</button>}
-        </div>}
+      : next?.kind === "panel" ? <div className="next-action"><div className="na-text"><b>Next: {next.title}</b><span>{next.text}</span></div></div>
+      : null}
 
     {fetchError && <div className="error-card" role="alert">
       <div className="ec-title">Couldn't load your encrypted profile.</div>
@@ -224,17 +223,32 @@ export default function UserDashboard({ account, chainId, profile, setProfile, h
       <details><summary>Show details</summary><pre>{fetchError.detail}</pre></details>
     </div>}
 
-    {!registered && <section className="section" id="create-identity">
+    {!registered && restoreState !== "loading" && <section className="section" id="create-identity">
       <h2>Create your identity</h2>
       <p className="lede">Your details are encrypted with AES-256-GCM in this browser, the ciphertext is stored on IPFS, and only its hash and your status are recorded on Ethereum.</p>
       {createForm}
     </section>}
 
-    <section className="section">
+    {(shown || restoreState === "loading") && <section className="section">
       <h2>Your profile</h2>
       {restoreState === "loading" && !shown
         ? <div className="skeleton" aria-label="Loading profile"><div className="sk w40"></div><div className="sk w70"></div><div className="sk"></div><div className="sk w70"></div></div>
-        : !shown ? <div className="empty">No identity loaded yet. Connect your wallet — an existing identity is restored automatically from the contract and IPFS.</div> : <>
+        : decrypted && shown.status === "Verified" ? <>
+        <div className="idcard">
+          <div className="ic-top"><span className="ic-name">{shown.fullName}</span><StatusPill status="Verified" large /></div>
+          <div className="ic-did"><span>Your DID</span><span className="mono-nb">{did.length > 30 ? did.slice(0, 18) + "…" + did.slice(-10) : did}</span><CopyBtn value={did} label="Copy DID" /></div>
+          <Collapsible small title="Technical details">
+            <dl className="kv">
+              <dt>Email</dt><dd>{shown.email || "—"}</dd>
+              <dt>Country</dt><dd>{shown.country || "—"}</dd>
+              <dt>IPFS CID</dt><dd><Addr value={shown.ipfsCid} head={14} tail={10} /></dd>
+              <dt>Ciphertext hash</dt><dd><Addr value={shown.metadataHash} head={14} tail={10} /></dd>
+            </dl>
+            <div className="row"><button onClick={()=>download(didDocument(account, chainId||1), "did-document.json")}>Download DID document</button>
+            <button onClick={async()=>{ try { const r = await resolveDID(did, onChain ? await browserProvider() : null); download(r, "did-resolution.json"); } catch(e){ setMsg("DID resolution failed: " + e.message); } }}>Resolve DID (local resolver)</button></div>
+          </Collapsible>
+        </div>
+      </> : <>
         <p className="profile-name">{shown.fullName}</p>
         <dl className="kv">
           <dt>Status</dt><dd><StatusPill status={shown.status} /></dd>
@@ -247,16 +261,13 @@ export default function UserDashboard({ account, chainId, profile, setProfile, h
         <div className="row"><button onClick={()=>download(didDocument(account, chainId||1), "did-document.json")}>Download DID document</button>
         <button onClick={async()=>{ try { const r = await resolveDID(did, onChain ? await browserProvider() : null); download(r, "did-resolution.json"); } catch(e){ setMsg("DID resolution failed: " + e.message); } }}>Resolve DID (local resolver)</button></div>
       </>}
-      {registered && <details className="disclosure" style={{marginTop:20}}>
-        <summary style={{fontSize:14.5}}>Re-register identity <span className="chev">›</span></summary>
-        <div className="body">
-          <p>This wallet already has an identity. The contract does not allow a second registration for the same wallet, so submitting this form will fail on-chain — it is kept here only because re-registration was requested as an option. Your existing identity is not changed by opening this.</p>
-          {createForm}
-        </div>
-      </details>}
-    </section>
+      {registered && <Collapsible title="Re-register identity">
+        <p>This wallet already has an identity. The contract does not allow a second registration for the same wallet, so submitting this form will fail on-chain — it is kept here only because re-registration was requested as an option. Your existing identity is not changed by opening this.</p>
+        {createForm}
+      </Collapsible>}
+    </section>}
 
-    {registered && !keyReady && keySection}
+    {registered && !keyReady && keyPanel}
 
     <section className="section">
       <h2>Verification history</h2>
@@ -267,12 +278,15 @@ export default function UserDashboard({ account, chainId, profile, setProfile, h
 
     <section className="section">
       <h2>Check a credential</h2>
-      <p className="lede">Paste a Verifiable Credential issued to you. Two different questions are answered separately: <b>is the signature valid?</b> and <b>should this credential be trusted?</b> Trust also requires the on-chain status to be Active — Unknown or Revoked credentials are not trusted, however good the signature is — and the on-chain issuer and subject must match the credential.</p>
-      <textarea rows={5} placeholder='{"@context": …}' value={vcText} onChange={e=>setVcText(e.target.value)}/>
+      <p className="lede">Paste a Verifiable Credential to check its signature and its on-chain trust.</p>
+      <Collapsible small title="How trust is decided">
+        <p>Two different questions are answered separately: <b>is the signature valid?</b> and <b>should this credential be trusted?</b> Trust also requires the on-chain status to be Active — Unknown or Revoked credentials are not trusted, however good the signature is — and the on-chain issuer and subject must match the credential.</p>
+      </Collapsible>
+      <textarea rows={5} placeholder='{"@context": …}' value={vcText} onChange={e=>setVcText(e.target.value)} style={{marginTop:16}}/>
       <div className="row"><button onClick={checkVC}>Verify credential</button></div>
       {vcResult && <TrustVerdict vc={vcParsed} result={vcResult} />}
     </section>
 
-    {!(registered && !keyReady) && keySection}
+    {!(registered && !keyReady) && keyPanel}
   </>);
 }

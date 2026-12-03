@@ -19,7 +19,12 @@ export function CopyBtn({ value, label = "Copy" }) {
     }
     setCopied(true); setTimeout(() => setCopied(false), 1200);
   }
-  return <button type="button" className="copybtn" onClick={copy} aria-label={label + ": " + String(value).slice(0, 24) + "…"}>{copied ? "Copied" : "Copy"}</button>;
+  return (<button type="button" className="copybtn" onClick={copy} aria-label={label} title={copied ? "Copied" : label}>
+    {copied
+      ? <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg>
+      : <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>}
+    <span className="sr-only">{copied ? "Copied" : label}</span>
+  </button>);
 }
 
 // Long identifier (DID, CID, hash, address): middle-truncated, never wraps mid-string,
@@ -33,14 +38,28 @@ export function Addr({ value, head = 10, tail = 8, copy = true }) {
     <button type="button" className="addr-val" onClick={() => needsTrunc && setOpen(o => !o)} title={needsTrunc ? (open ? "Tap to shorten" : "Tap to show the full value") : full} aria-expanded={needsTrunc ? open : undefined}>
       {open || !needsTrunc ? full : shortMiddle(full, head, tail)}
     </button>
-    {copy && <CopyBtn value={full} label="Copy value" />}
+    {copy && <CopyBtn value={full} label={"Copy " + full.slice(0, 20) + "…"} />}
   </span>);
 }
 
 // One status pill everywhere: dot + label, same colors for the same status.
-export function StatusPill({ status }) {
+export function StatusPill({ status, large = false }) {
   const s = String(status || "");
-  return <span className={"pill " + s.toLowerCase()}><span className="dot"></span>{s}</span>;
+  return <span className={"pill " + s.toLowerCase() + (large ? " large" : "")}><span className="dot"></span>{s}</span>;
+}
+
+// The single collapsible-section style used across the app.
+export function Collapsible({ title, right = null, defaultOpen = false, children, id = undefined, small = false }) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (<div className={"collapse" + (small ? " small" : "")} id={id}>
+    <div className="collapse-head">
+      <button type="button" className="collapse-toggle" aria-expanded={open} onClick={() => setOpen(o => !o)}>
+        <span>{title}</span><span className={"chev" + (open ? " open" : "")} aria-hidden="true">›</span>
+      </button>
+      {right}
+    </div>
+    {open && <div className="collapse-body">{children}</div>}
+  </div>);
 }
 
 // Plain-language error mapping (presentation only — the underlying error is untouched
@@ -58,7 +77,6 @@ export function humanErr(e) {
 
 // Transaction progress: named stages that reflect real state only. A stage is marked
 // done only by the caller after the underlying promise has resolved.
-// stages: [{key, label}], active: key currently running, done: [keys], failed: key|null, txHash.
 export function Progress({ stages, active, done = [], failed = null, txHash = null, title = "Progress" }) {
   if (!stages || (!active && !done.length && !failed)) return null;
   const stateOf = (k) => failed === k ? "failed" : done.includes(k) ? "done" : active === k ? "active" : "todo";

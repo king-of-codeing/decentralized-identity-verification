@@ -3,7 +3,7 @@ import { ethers } from "ethers";
 import { hasContract, readContract, writeContract, browserProvider, STATUS } from "../lib/contract";
 import { didForAddress } from "../lib/did";
 import { createVerificationVC, signVC, vcHash, verifyVC, verifyCredentialTrust } from "../lib/vc";
-import { Addr, StatusPill, Progress, humanErr, txUrl } from "./ui.jsx";
+import { Addr, StatusPill, Progress, humanErr, txUrl, Collapsible, shortMiddle } from "./ui.jsx";
 import TrustVerdict from "./TrustVerdict.jsx";
 
 const TX_STAGES = [
@@ -20,7 +20,6 @@ export default function VerifierDashboard({ account, chainId, setMsg }) {
   const [confirmRevoke, setConfirmRevoke] = useState(false); const [confirmRevokeVC, setConfirmRevokeVC] = useState(false);
   const [authState, setAuthState] = useState(null); // null = unknown, true/false = authorised verifier
   const [prog, setProg] = useState(null); const [result, setResult] = useState(null); // { title, hash, next }
-  const [histOpen, setHistOpen] = useState(() => typeof window === "undefined" || window.innerWidth > 640);
   const PAGE = 5; const [histAsc, setHistAsc] = useState([]); const [histTotal, setHistTotal] = useState(0);
   const onChain = hasContract();
   const validAddr = target === "" ? null : ethers.isAddress(target);
@@ -48,10 +47,11 @@ export default function VerifierDashboard({ account, chainId, setMsg }) {
         await loadSubjectHistory(target, 0, true, c);
         const me = await c.verifiers(account).catch(()=>false); const owner = await c.owner();
         setAuthState(Boolean(me) || owner.toLowerCase()===account.toLowerCase());
-        setMsg("Identity found."); }
+        setMsg(""); }
     } catch (e) { setMsg("Error: " + (e.reason || e.message)); }
     setBusy("");
   }
+  function lookUpAnother() { setFound(null); setHist([]); setHistAsc([]); setHistTotal(0); setTarget(""); setResult(null); setProg(null); setIssuedVC(null); setIssuedTrust(null); setConfirmRevoke(false); setConfirmRevokeVC(false); }
   async function loadSubjectHistory(addr, offset, reset = false, existing = null) {
     const c = existing || await readContract();
     const [page, total] = await c.getHistoryPaginated(addr, offset, PAGE);
@@ -136,6 +136,7 @@ export default function VerifierDashboard({ account, chainId, setMsg }) {
         <div className="field" style={{flex:1, minWidth:240}}><input className="mono" placeholder="0x… subject wallet address" value={target} onChange={e=>setTarget(e.target.value)} aria-label="Subject wallet address" aria-invalid={validAddr === false}/>
         {validAddr === false && <div className="hint" style={{color:"var(--danger)"}}>That doesn't look like a valid Ethereum address yet.</div>}</div>
         <button className={"btn-block" + (!found ? " primary" : "")} onClick={lookup} disabled={busy==="lookup" || validAddr !== true}>{busy==="lookup" ? "Looking up…" : "Look up identity"}</button>
+        {found && <button className="btn-block" onClick={lookUpAnother}>Look up another</button>}
       </div>
       {found && <>
         <dl className="kv" style={{marginTop:20}}>
@@ -145,9 +146,20 @@ export default function VerifierDashboard({ account, chainId, setMsg }) {
           <dt>Ciphertext hash</dt><dd><Addr value={found.metadataHash} head={14} tail={10} /></dd>
         </dl>
         <div className="field" style={{marginTop:16}}><label htmlFor="v-note">Note / reason (recorded on-chain)</label><input id="v-note" placeholder="Note / reason" value={note} onChange={e=>setNote(e.target.value)}/></div>
+        {prog?.active ? <Progress stages={prog.stages} active={prog.active} done={prog.done} failed={prog.failed} txHash={prog.txHash} title="Transaction progress" /> : <>
         <div className="row stack-mobile">
-          <button className={found.status === "Pending" ? "primary" : ""} onClick={()=>act("verify")} disabled={!!busy || found.status !== "Pending"}>Verify identity on-chain</button>
-          {verifyDisabledReason && <span className="hint" style={{alignSelf:"center"}}>{verifyDisabledReason}</span>}
+          <div className="btn-col"><button className={found.status === "Pending" ? "primary" : ""} onClick={()=>act("verify")} disabled={!!busy || found.status !== "Pending"}>Verify identity on-chain</button>
+          {verifyDisabledReason && <span className="hint">{verifyDisabledReason}</span>}</div>
+        </div>
+
+        <div className="danger-zone" style={{marginTop:16}}>
+          {!confirmRevoke
+            ? <div className="row stack-mobile" style={{marginTop:0}}><div className="btn-col"><button className="danger" onClick={()=>setConfirmRevoke(true)} disabled={!!busy || found.status !== "Verified"}>Revoke identity…</button>
+              {revokeDisabledReason && <span className="hint">{revokeDisabledReason}</span>}</div></div>
+            : <><p className="revoke-q">Revoke {shortMiddle(target, 6, 4)}?</p>
+              <div className="row stack-mobile" style={{marginTop:0}}><button className="danger confirm" onClick={()=>act("revoke")} disabled={!!busy}>Confirm revocation</button>
+              <button className="ghost" onClick={()=>setConfirmRevoke(false)}>Cancel</button></div>
+              <p className="confirm-note">This is recorded on-chain and cannot be undone. The subject's status becomes Revoked and verifiers will see the reason you entered above.</p></>}
         </div>
 
         <h3>Issue a verification credential</h3>
@@ -159,32 +171,25 @@ export default function VerifierDashboard({ account, chainId, setMsg }) {
           <dt>Expires</dt><dd>1 year from issuance (set by the credential format)</dd>
         </dl>
         <div className="row stack-mobile">
-          <button className={found.status === "Verified" ? "primary" : ""} onClick={issueVC} disabled={!!busy || found.status!=="Verified"}>Issue credential</button>
-          {found.status !== "Verified" && <span className="hint" style={{alignSelf:"center"}}>Subject must be Verified before a credential can be issued.</span>}
+          <div className="btn-col"><button className={found.status === "Verified" ? "primary" : ""} onClick={issueVC} disabled={!!busy || found.status!=="Verified"}>Issue credential</button>
+          {found.status !== "Verified" && <span className="hint">Subject must be Verified before a credential can be issued.</span>}</div>
           {issuedVC && <button onClick={()=>download(issuedVC.vc, "verifiable-credential.json")}>Download credential</button>}
         </div>
         {issuedVC && <dl className="kv" style={{marginTop:12}}><dt>Credential hash</dt><dd><Addr value={issuedVC.hash} head={14} tail={10} /></dd></dl>}
         {issuedVC && issuedTrust && <TrustVerdict vc={issuedVC.vc} result={issuedTrust} />}
 
-        <div className="danger-zone">
+        {issuedVC && <div className="danger-zone">
           <div className="row stack-mobile" style={{marginTop:0}}>
-            {!confirmRevoke
-              ? <><button className="danger" onClick={()=>setConfirmRevoke(true)} disabled={!!busy || found.status !== "Verified"}>Revoke identity…</button>
-                {revokeDisabledReason && <span className="hint" style={{alignSelf:"center"}}>{revokeDisabledReason}</span>}</>
-              : <><button className="danger confirm" onClick={()=>act("revoke")} disabled={!!busy}>Confirm revocation</button>
-                <button className="ghost" onClick={()=>setConfirmRevoke(false)}>Cancel</button></>}
-          </div>
-          {confirmRevoke && <p className="confirm-note">This is recorded on-chain and cannot be undone. The subject's status becomes Revoked and verifiers will see the reason you entered above.</p>}
-          {issuedVC && <div className="row stack-mobile">
             {!confirmRevokeVC
               ? <button className="danger" onClick={()=>setConfirmRevokeVC(true)} disabled={!!busy}>Revoke this credential…</button>
               : <><button className="danger confirm" onClick={revokeVC} disabled={!!busy}>Confirm credential revocation</button>
                 <button className="ghost" onClick={()=>setConfirmRevokeVC(false)}>Cancel</button></>}
           </div>}
           {confirmRevokeVC && <p className="confirm-note">This is recorded on-chain and cannot be undone. Every future trust check on this credential will fail.</p>}
-        </div>
+        </div>}
+        </>}
       </>}
-      {prog && <Progress stages={prog.stages} active={prog.active} done={prog.done} failed={prog.failed} txHash={prog.txHash} title="Transaction progress" />}
+      {prog && !prog.active && <Progress stages={prog.stages} active={prog.active} done={prog.done} failed={prog.failed} txHash={prog.txHash} title="Transaction progress" />}
       {prog?.failed && prog.detail && <details className="disclosure" style={{marginTop:12}}><summary style={{fontSize:14, padding:"10px 16px"}}>Show details <span className="chev">›</span></summary><div className="body"><p style={{fontFamily:"IBM Plex Mono, monospace", fontSize:12}}>{prog.detail}</p></div></details>}
       {result && <div className="result-card">
         <div className="rc-title">{result.title} ✓</div>
@@ -193,12 +198,9 @@ export default function VerifierDashboard({ account, chainId, setMsg }) {
       </div>}
     </section>
 
-    <details className="disclosure" open={histOpen} onToggle={e=>setHistOpen(e.target.open)} style={{marginTop:24}}>
-      <summary>Subject's history <span className="chev">›</span></summary>
-      <div className="body">
-        {!hist.length ? <div className="empty"><b>No activity yet.</b><br/>Look up a subject to see their on-chain verification history.</div> : <ul className="history">{hist.map((h,i)=><li key={i}><span className="h-status"><StatusPill status={h.status} /></span><span className="h-note">{h.note}</span><span className="h-meta">{new Date(h.at).toLocaleString()} · by {String(h.by).slice(0,12)}…</span></li>)}</ul>}
-        {histAsc.length < histTotal && <div className="row"><button onClick={()=>loadSubjectHistory(target, histAsc.length)}>Load more history ({histAsc.length} of {histTotal})</button></div>}
-      </div>
-    </details>
+    <Collapsible title="Subject's history" defaultOpen={typeof window !== "undefined" && window.innerWidth > 640}>
+      {!hist.length ? <div className="empty"><b>No activity yet.</b><br/>Look up a subject to see their on-chain verification history.</div> : <ul className="history">{hist.map((h,i)=><li key={i}><span className="h-status"><StatusPill status={h.status} /></span><span className="h-note">{h.note}</span><span className="h-meta">{new Date(h.at).toLocaleString()} · by {String(h.by).slice(0,12)}…</span></li>)}</ul>}
+      {histAsc.length < histTotal && <div className="row"><button onClick={()=>loadSubjectHistory(target, histAsc.length)}>Load more history ({histAsc.length} of {histTotal})</button></div>}
+    </Collapsible>
   </>);
 }
