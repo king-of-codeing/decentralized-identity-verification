@@ -28,3 +28,38 @@ Date: 2026-12-04 · Developer agent: Muse · Owner: Navaneeth (GitHub: king-of-c
 - No secrets in source, commits or frontend env examples. `.env` files are git-ignored.
 - Document numbers are SHA-256 hashed in the browser; raw documents are never uploaded by this code or stored on-chain.
 - VC proof uses EIP-191 wallet signatures (documented in code); a formal W3C Data Integrity proof suite is a recommended future hardening step.
+
+---
+
+# Correction Pass v3 — 2026-12-04
+
+## Issues fixed
+1. **Client-side encryption** — NEW `frontend/src/lib/crypto.js`: AES-256-GCM (WebCrypto), CSPRNG 256-bit key + fresh 96-bit nonce per encryption. The complete sensitive payload is encrypted; IPFS receives only the envelope {type, alg, iv, ciphertext, subject DID, timestamp}. Keys live only in page memory — never localStorage/sessionStorage. Key backup = downloadable file; recovery limitation documented in UI, README and code.
+2. **Pinata credential exposure removed** — `VITE_PINATA_JWT` and all direct browser→Pinata code deleted (scan: zero references). All uploads go through `server/ipfs-server.js`, hardened with: 256 KB body limit (413), encrypted-envelope validation (plaintext refused, 400), per-IP rate limiting (429), CORS allowlist (env), upstream timeout, structured errors, credentials server-env only and never logged. Retrieval implemented: proxy `GET /fetch/:cid` + public-gateway read fallback in the frontend.
+3. **Credential issuance corrected** — trusted VCs are now issued ONLY by authorised verifiers: verifier signs, contract `issueCredential()` enforces verifier role + Verified subject and records issuer/subject/status; `revokeCredential()` + `credentialStatus()` provide on-chain revocation. Self-issuance is refused in the VC library and rejected by `verifyVC` (issuer ≠ subject check, signature recovery, expiry). Users can no longer "issue" trusted credentials to themselves (that UI flow was removed).
+4. **DID fixed** — no hardcoded mainnet: `did:ethr:0x<chainIdHex>:0x…` for non-mainnet (Sepolia `0xaa36a7`), in both the frontend library and the contract's `didOf()` (uses `block.chainid`). DID Documents carry the correct `eip155:<chainId>` blockchainAccountId. A local resolver is implemented and labelled as such.
+5. **Profile persistence** — on wallet connect the app reads the identity from the contract, fetches the encrypted envelope by CID, and decrypts after key import, restoring profile + on-chain history (paginated). Handled: no record, IPFS failure (locked state + message), wrong key (GCM failure message), wallet change (key + personal data cleared from memory).
+6. **Solidity state validation** — verify requires Pending (double-verify reverts), revoke requires Verified, CID length/character validation on register/update, zero-address verifier add/remove reverts, update always resets to Pending, `getHistoryPaginated()` added.
+
+## Files modified / added
+Modified: contracts/IdentityVerification.sol, test/IdentityVerification.test.js, frontend/src/lib/{contract,did,ipfs,vc}.js, frontend/src/components/{UserDashboard,VerifierDashboard}.jsx, frontend/src/{App.jsx,styles.css}, frontend/.env.example, server/ipfs-server.js, scripts/test-vc.mjs, README.md, DEVELOPMENT_REPORT.md.
+Added: frontend/src/lib/crypto.js, scripts/test-crypto-ipfs.mjs.
+
+## Actual test results (2026-12-04, this system)
+- Hardhat: **15 passing, 0 failing** (incl. unauthorised verify/revoke/credential-issuance, invalid state transitions, invalid CIDs, zero-address, update reset, pagination, credential revocation, chain-aware DID).
+- Crypto/IPFS proxy script: **12/12 PASS** — no-plaintext envelope, proxy refuses plaintext, upload→retrieval→decryption round-trip, tamper failure, wrong-key failure, key-backup re-import, 413 oversize, 400 invalid CID. **Mode: proxy local-store development mode. This is NOT a Pinata test.**
+- VC/DID script: **10/10 PASS** — verifier-signed verifies, self-issuance refused, subject-signed fails, tampering fails, expiry fails, Sepolia/mainnet DID formats, DID document chain correctness.
+- Proxy without credentials: `/pin` correctly returns **503** (Pinata path).
+- Frontend production build: **succeeded**.
+- Secret scan: no `VITE_PINATA_JWT` anywhere, no hard-coded credential values (only the documented placeholder in root `.env.example`), no real `.env` files in the project, `.env` git-ignored.
+
+## Remaining external requirements
+- **Pinata:** provide a JWT (server env only) to test the real Pinata pin/fetch path — currently untested, not claimed.
+- **GitHub push:** still blocked as reported in v2 — Navaneeth must create the empty `decentralized-identity-verification` repo and select it in the Muse GitHub App installation; local Git history is preserved and ready (this pass adds a new commit on top).
+- **Sepolia:** not deployed; needs RPC URL + testnet-only key + separate explicit approval.
+- **Vercel:** not connected; no hosting deploy attempted.
+
+## Partially implemented (honest list)
+- VC proof mechanism: W3C VC data model + EIP-191 proof + on-chain authorisation/revocation. Not a W3C Data Integrity proof suite, not VC-JWT.
+- DID resolution: local resolver only (no Universal Resolver, no ERC-1056 registry state).
+- IPFS: real Pinata network path implemented but untested without credentials; end-to-end round-trip verified only against the proxy's local-store mode.

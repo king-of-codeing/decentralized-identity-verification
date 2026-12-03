@@ -1,24 +1,77 @@
-// Minimal Pinata proxy: PINATA_JWT lives ONLY in this server's environment.
-// Run: PINATA_JWT=xxx node server/ipfs-server.js   (port 8787)
+// Pinata proxy - the ONLY place a Pinata credential exists (server env PINATA_JWT).
+// Protections: request-size limit, encrypted-envelope validation, per-IP rate limit,
+// CORS allowlist, upstream timeout, structured errors. Keys are never logged.
+// Modes: PINATA_JWT set -> real Pinata. DEV_LOCAL_STORE=1 -> local content store for
+// development/testing ONLY (returned CIDs are local, not on the public IPFS network).
 const http = require("http");
+const fs = require("fs"); const path = require("path"); const crypto = require("crypto");
 const PORT = process.env.PORT || 8787;
-const server = http.createServer(async (req, res) => {
-  res.setHeader("Access-Control-Allow-Origin", process.env.CORS_ORIGIN || "http://localhost:5173");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
-  res.setHeader("Access-Control-Allow-Methods", "POST,GET,OPTIONS");
+const MAX_BODY = Number(process.env.MAX_BODY_BYTES || 262144);       // 256 KB
+const RATE_MAX = Number(process.env.RATE_LIMIT_MAX || 60);           // per window per IP
+const RATE_WINDOW = Number(process.env.RATE_LIMIT_WINDOW_MS || 60000);
+const ORIGINS = (process.env.CORS_ORIGINS || "http://localhost:5173").split(",").map(s => s.trim());
+const LOCAL = process.env.DEV_LOCAL_STORE === "1";
+const STORE = path.join(__dirname, ".local-ipfs-store");
+if (LOCAL) fs.mkdirSync(STORE, { recursive: true });
+const hits = new Map();
+function rateLimited(ip) { const now = Date.now(); const a = (hits.get(ip) || []).filter(t => now - t < RATE_WINDOW); a.push(now); hits.set(ip, a); return a.length > RATE_MAX; }
+function cors(req, res) { const o = req.headers.origin; if (o && ORIGINS.includes(o)) res.setHeader("Access-Control-Allow-Origin", o); res.setHeader("Access-Control-Allow-Headers", "Content-Type"); res.setHeader("Access-Control-Allow-Methods", "POST,GET,OPTIONS"); }
+function json(res, code, obj) { res.writeHead(code, { "Content-Type": "application/json" }); res.end(JSON.stringify(obj)); }
+function validEnvelope(e) {
+  if (!e || typeof e !== "object") return "envelope must be an object";
+  if (e.type !== "encrypted-identity") return "only encrypted-identity envelopes are accepted (plaintext identity data is refused)";
+  if (e.alg !== "AES-256-GCM") return "alg must be AES-256-GCM";
+  if (typeof e.iv !== "string" || typeof e.ciphertext !== "string") return "iv and ciphertext must be base64 strings";
+  if (e.ciphertext.length > 200000) return "ciphertext too large";
+  return null;
+}
+const CID_RE = /^[A-Za-z0-9-]{10,128}$/;
+async function pinataPin(envelope) {
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 15000);
+  try {
+    const r = await fetch("https://api.pinata.cloud/pinning/pinJSONToIPFS", { method: "POST", signal: ctl.signal,
+      headers: { Authorization: `Bearer ${process.env.PINATA_JWT}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ pinataContent: envelope, pinataMetadata: { name: "encrypted-identity" } }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error("Pinata upstream " + r.status);
+    return d.IpfsHash;
+  } finally { clearTimeout(t); }
+}
+async function pinataFetch(cid) {
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 15000);
+  try { const r = await fetch(`https://gateway.pinata.cloud/ipfs/${cid}`, { signal: ctl.signal }); if (!r.ok) throw new Error("gateway " + r.status); return await r.json(); }
+  finally { clearTimeout(t); }
+}
+const localCid = (content) => "bafy-local-" + crypto.createHash("sha256").update(content).digest("hex").slice(0, 44);
+
+http.createServer((req, res) => {
+  cors(req, res);
   if (req.method === "OPTIONS") return res.writeHead(204).end();
-  if (req.method === "GET" && req.url === "/health") { res.writeHead(200, {"Content-Type":"application/json"}); return res.end(JSON.stringify({ ok:true, pinataConfigured: Boolean(process.env.PINATA_JWT) })); }
+  const ip = req.socket.remoteAddress || "unknown";
+  if (rateLimited(ip)) return json(res, 429, { error: "Rate limit exceeded" });
+  if (req.method === "GET" && req.url === "/health") return json(res, 200, { ok: true, pinataConfigured: Boolean(process.env.PINATA_JWT), localStoreMode: LOCAL });
   if (req.method === "POST" && req.url === "/pin") {
-    if (!process.env.PINATA_JWT) { res.writeHead(503, {"Content-Type":"application/json"}); return res.end(JSON.stringify({ error: "PINATA_JWT not configured on server" })); }
-    let body = ""; req.on("data", c => body += c); req.on("end", async () => {
+    let body = "", tooBig = false, responded = false;
+    req.on("data", c => { if (tooBig) return; body += c; if (body.length > MAX_BODY) { tooBig = true; if (!responded) { responded = true; json(res, 413, { error: "Request too large" }); } } });
+    req.on("end", async () => {
+      if (tooBig) return; // 413 already sent
+      let parsed; try { parsed = JSON.parse(body); } catch { return json(res, 400, { error: "Invalid JSON" }); }
+      const err = validEnvelope(parsed.envelope); if (err) return json(res, 400, { error: err });
       try {
-        const { json } = JSON.parse(body);
-        const r = await fetch("https://api.pinata.cloud/pinning/pinJSONToIPFS", { method:"POST", headers:{ Authorization:`Bearer ${process.env.PINATA_JWT}`, "Content-Type":"application/json" }, body: JSON.stringify({ pinataContent: json }) });
-        const d = await r.json(); if (!r.ok) throw new Error(d.error?.reason || r.status);
-        res.writeHead(200, {"Content-Type":"application/json"}); res.end(JSON.stringify({ cid: d.IpfsHash }));
-      } catch (e) { res.writeHead(502, {"Content-Type":"application/json"}); res.end(JSON.stringify({ error: String(e.message || e) })); }
+        if (LOCAL) { const content = JSON.stringify(parsed.envelope); const cid = localCid(content); fs.writeFileSync(path.join(STORE, cid), content); return json(res, 200, { cid, mode: "local-store-NOT-pinata" }); }
+        if (!process.env.PINATA_JWT) return json(res, 503, { error: "PINATA_JWT not configured on server" });
+        const cid = await pinataPin(parsed.envelope); return json(res, 200, { cid, mode: "pinata" });
+      } catch (e) { return json(res, 502, { error: String(e.message || e) }); }
     }); return;
   }
-  res.writeHead(404).end();
-});
-server.listen(PORT, () => console.log(`IPFS proxy on :${PORT} (pinataConfigured=${Boolean(process.env.PINATA_JWT)})`));
+  const m = req.method === "GET" && req.url.match(/^\/fetch\/(.+)$/);
+  if (m) { const cid = decodeURIComponent(m[1]);
+    if (!CID_RE.test(cid)) return json(res, 400, { error: "Invalid CID format" });
+    (async () => { try {
+      if (LOCAL && fs.existsSync(path.join(STORE, cid))) return json(res, 200, JSON.parse(fs.readFileSync(path.join(STORE, cid), "utf8")));
+      if (!process.env.PINATA_JWT && !LOCAL) return json(res, 503, { error: "PINATA_JWT not configured on server" });
+      return json(res, 200, await pinataFetch(cid));
+    } catch (e) { return json(res, 502, { error: String(e.message || e) }); } })(); return;
+  }
+  return json(res, 404, { error: "Not found" });
+}).listen(PORT, () => console.log(`IPFS proxy on :${PORT} pinata=${Boolean(process.env.PINATA_JWT)} localStore=${LOCAL}`));

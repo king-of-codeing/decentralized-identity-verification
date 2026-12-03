@@ -1,14 +1,15 @@
 # Decentralized Identity Verification System
 
 Secure digital identities on blockchain: **Solidity + React + MetaMask + Ethereum + IPFS**.
-Version 2 — real on-chain transactions, separate User / Verifier dashboards, signed Verifiable Credentials.
+Version 3 — security correction pass: AES-256-GCM encrypted IPFS metadata, proxy-only Pinata access, verifier-issued credentials, network-correct DIDs, strict contract state machine.
 
 ## Features
 - **Smart-contract verification** — register / update / verify / revoke, verifier-only actions, owner-managed verifier list, on-chain history, re-registration guard for verified identities, credential-hash anchoring (`anchorCredential`).
-- **Secure IPFS storage** — profile metadata to IPFS via Pinata; recommended through the included server proxy (`server/ipfs-server.js`) so the Pinata JWT never reaches the browser bundle. Only the CID + hash go on-chain. Document numbers are SHA-256 hashed locally, never stored raw.
-- **User Dashboard** — connect MetaMask, register (real tx in on-chain mode), profile + DID, issue a **wallet-signed Verifiable Credential**, download DID Document / VC, verify a VC signature.
+- **Encrypted IPFS storage** — identity metadata is encrypted in the browser with **AES-256-GCM** (random 256-bit key, fresh nonce per upload) *before* upload; only ciphertext + non-sensitive envelope metadata go to IPFS, via the server proxy (`server/ipfs-server.js`) — there is **no frontend Pinata credential at all**. The key exists only in page memory; the user downloads a backup file. **Lose the key file and the metadata is unrecoverable** (on-chain status/history unaffected). Document numbers are SHA-256 hashed locally, never stored raw.
+- **User Dashboard** — connect MetaMask and your identity is **automatically restored** (contract → IPFS CID → fetch encrypted envelope → decrypt with your imported key). Register (real tx in on-chain mode), download DID Document, check credentials issued to you.
+- **Verifier-issued credentials** — only an authorised verifier can issue a trusted credential: they sign it, and the contract records issuance (`issueCredential`, subject must be Verified) plus revocation status. Self-issued credentials are rejected. Proof is EIP-191 over canonical JSON — see Limitations.
 - **Verifier Dashboard** — look up any identity by wallet, see its on-chain history, verify/revoke with real transactions (fails unless your wallet is an authorised verifier).
-- **DID** — `did:ethr:<address>` with a W3C DID Document export.
+- **DID** — network-correct `did:ethr`: mainnet `did:ethr:0x…`, other chains `did:ethr:0x<chainIdHex>:0x…` (Sepolia `0xaa36a7`). DID Document export + a **local** resolver (not the Universal Resolver, and no ERC-1056 registry lookups — see Limitations).
 - **Demo mode** — with no contract address set, registration is local-only and clearly labelled; verifier actions are disabled (no simulated verification).
 
 ## Run (demo)
@@ -37,4 +38,16 @@ Deploy with a Sepolia RPC URL + a **testnet-only** private key in the root `.env
 ## Tests
 - `npx hardhat test` — 9 smart-contract tests
 - `node scripts/test-vc.mjs` — Verifiable Credential signing / tamper-evidence test
+- `cd frontend && npm run build` — production build
+
+## Limitations (explicit)
+- **VC proof:** EIP-191 `personal_sign` over canonical JSON is *not* a registered W3C Data Integrity proof suite and this is not VC-JWT. The VC *data model* is W3C-shaped; issuer authorisation and revocation are enforced on-chain. For full standards compliance, migrate the proof to a Data Integrity suite (e.g. `ecdsa-sd-2023`) or VC-JWT with a DID resolver service.
+- **DID resolution:** local resolver only — it builds the DID Document from the identifier and optionally checks the account on the connected network. No Universal Resolver / ERC-1056 registry events are read.
+- **Pinata:** real Pinata upload/retrieval has **not** been tested (no credentials provided). The proxy round-trip was tested end-to-end in its local-store development mode, which is labelled as such in code and tests.
+- **Encryption key recovery:** none, by design (see above).
+
+## Tests
+- `npx hardhat test` — 15 smart-contract tests (state machine, unauthorised verify/revoke/issue, CID validation, pagination, credential lifecycle, chain-aware DID)
+- `node scripts/test-crypto-ipfs.mjs` — 12 checks: encryption, no-plaintext envelope, proxy upload/retrieval round-trip (local-store mode), tamper + wrong-key failure, size/CID validation
+- `node scripts/test-vc.mjs` — 10 checks: verifier issuance, self-issuance refusal, tampering, wrong signer, expiry, DID formats
 - `cd frontend && npm run build` — production build

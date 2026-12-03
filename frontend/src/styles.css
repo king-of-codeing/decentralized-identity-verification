@@ -8,3 +8,5 @@ input,select{background:#0d1330;border:1px solid #2b3766;color:#fff;border-radiu
 .badge{padding:3px 10px;border-radius:99px;background:#6b5518} .badge.verified{background:#1f6b3a} .badge.revoked{background:#7a1f24}
 .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center} .timeline{padding-left:18px} .timeline li{margin-bottom:10px}
 .tabs{display:flex;gap:8px;margin-top:16px} .tabs button{background:#1a2247} .tabs button.active{background:#5b5ef4} footer{color:#7784a8;margin:20px 0;font-size:13px}
+
+.filebtn{background:#5b5ef4;color:#fff;border-radius:10px;padding:10px 16px;cursor:pointer;font-weight:600} textarea{background:#0d1330;border:1px solid #2b3766;color:#fff;border-radius:10px;padding:11px}
