@@ -1,108 +1,345 @@
 # Decentralized Identity Verification System
 
-Secure digital identities on blockchain: **Solidity + React + MetaMask + Ethereum + IPFS**.
-Current version — AES-256-GCM encrypted IPFS metadata, proxy-only Pinata access, verifier-issued credentials, network-correct DIDs, strict contract state machine.
+> **A self-sovereign identity platform on Ethereum.** Your identity is encrypted in your own browser, stored on IPFS, and anchored to a smart contract — no central database ever sees your personal data. Authorised verifiers verify you on-chain and issue Verifiable Credentials that anyone can check for real trust: signature validity *and* on-chain status, reported separately and honestly.
+
+Solidity · React · Vite · ethers.js · MetaMask · IPFS / Pinata · Hardhat
+
+**🌐 Live app:** https://decentralized-identity-verification-eight.vercel.app
+**⛓️ Contract (Sepolia):** `0xdABfd130817a9cC0c39147136dC9BD54Dcd4059D` — [view on Etherscan](https://sepolia.etherscan.io/address/0xdABfd130817a9cC0c39147136dC9BD54Dcd4059D)
+**📦 IPFS proxy:** https://decentralized-identity-ipfs-proxy.onrender.com
+
+---
 
 ## Demo
 
-**Live app:** https://decentralized-identity-verification-eight.vercel.app (Sepolia testnet — connect MetaMask on Sepolia)
+https://github.com/user-attachments/assets/152b2315-e8ad-454b-90c2-e5202776979e
 
-[![Watch the demo tour](demo/demo-poster.png)](demo/demo-tour.mp4)
+Full walkthrough (2m 24s): landing → connect wallet → generate encryption key → create identity (encrypt → IPFS → on-chain registration) → verifier lookup → on-chain verification → credential issuance → trust checks (Trusted / Revoked) → identity revocation.
 
-▶ **[Watch the full demo tour (MP4, 2m 24s)](demo/demo-tour.mp4)** — recorded with Playwright driving a real browser session; every transaction in the video is a real Sepolia transaction (the demo identity goes Pending → Verified → credential issued → Revoked on-chain).
+> The video is also in this repo at [`demo/demo-tour.mp4`](demo/demo-tour.mp4). It was recorded with Playwright driving a real browser session — every transaction shown is a real Sepolia transaction; the demo identity goes Pending → Verified → credential issued → Revoked on-chain during the recording.
 
-The tour covers:
-1. The landing page and connecting a wallet
-2. Generating the encryption key and downloading its backup
-3. Creating an identity — client-side encryption, IPFS upload, on-chain registration with live progress
-4. A verifier looking the subject up and verifying the identity on-chain
-5. Issuing a Verifiable Credential
-6. The user's Verified profile, decrypted locally with their key
-7. Checking credentials — a **Trusted** verdict, and a revoked credential shown as **not trusted**
-8. Revoking the identity (permanent, and labelled as a destructive action)
+---
 
-## Features
-- **Smart-contract verification** — register / update / verify / revoke, verifier-only actions, owner-managed verifier list, on-chain history, re-registration guard for verified identities, credential issuance and revocation recorded on-chain (`issueCredential` / `revokeCredential`, with `credentialStatus` checks).
-- **Encrypted IPFS storage** — identity metadata is encrypted in the browser with **AES-256-GCM** (random 256-bit key, fresh nonce per upload) *before* upload; only ciphertext + non-sensitive envelope metadata go to IPFS, via the server proxy (`server/ipfs-server.js`) — there is **no frontend Pinata credential at all**. The key exists only in page memory; the user downloads a backup file. **Lose the key file and the metadata is unrecoverable** (on-chain status/history unaffected). Document numbers are SHA-256 hashed locally, never stored raw.
-- **User Dashboard** — connect MetaMask and your identity is **automatically restored** (contract → IPFS CID → fetch encrypted envelope → decrypt with your imported key). Register (real tx in on-chain mode), download DID Document, check credentials issued to you.
-- **Credential trust** — verification reports *signature validity* and *complete trust* separately. Trust requires on-chain status **Active** (Unknown/Revoked fail), the on-chain issuer matching the signature signer and the credential issuer DID, and the on-chain subject matching the credential subject DID.
-- **Key backup options** — plain key-file backup, or an optional **password-protected backup** (PBKDF2-HMAC-SHA256, 250k iterations, AES-256-GCM wrapping). **Either backup restores access**: import the plain key file as-is, or import the password-protected file together with its password — both load the same identity key and can decrypt your IPFS metadata, provided you retain the required file (and, for the protected backup, the password). Keys and passwords are never stored in local/session storage.
-- **Proxy authentication & abuse protection** — browser uploads to `/pin` are authenticated by **wallet signature**: the connected wallet signs `decentralized-identity-ipfs-pin:<unix-ms>` (personal_sign / EIP-191), the proxy recovers the signer with `ethers.verifyMessage`, requires the timestamp to be fresh (5-minute window), and applies a per-wallet pin rate limit on top of per-IP rate limits, a daily pin quota, and a global rate limit (429 + `Retry-After`). There is **no shared secret in the frontend**: a static token in a `VITE_` variable would be embedded in the built bundle and publicly extractable (verified empirically in an earlier build), so it is not used as authentication. An optional `PROXY_API_KEY` (x-api-key header) remains available for server-to-server callers only and must never be placed in a frontend variable. CORS is configured for browser access but is **not** a security control and is not treated as one. The Pinata JWT exists **only** in the proxy server's environment and never reaches the frontend.
-- **History pagination** — both dashboards page through on-chain history with Load More (`getHistoryPaginated`, 5 per page) until every record is retrieved.
-- **Verifier-issued credentials** — only an authorised verifier can issue a trusted credential: they sign it, and the contract records issuance (`issueCredential`, subject must be Verified) plus revocation status. Self-issued credentials are rejected. Proof is EIP-191 over canonical JSON — see Limitations.
-- **Verifier Dashboard** — look up any identity by wallet, see its on-chain history, verify/revoke with real transactions (fails unless your wallet is an authorised verifier).
-- **DID** — network-correct `did:ethr`: mainnet `did:ethr:0x…`, other chains `did:ethr:0x<chainIdHex>:0x…` (Sepolia `0xaa36a7`). DID Document export + a **local** resolver (not the Universal Resolver, and no ERC-1056 registry lookups — see Limitations).
-- **Demo mode** — with no contract address set, registration is local-only and clearly labelled; verifier actions are disabled (no simulated verification).
+## The Problem
 
-## Run it
+Digital identity today is broken in specific, structural ways:
 
-**Prerequisites:** Node.js 18+, and MetaMask in your browser. For on-chain modes you also need a wallet with test ETH (Sepolia faucet, or a local Hardhat account).
+| Problem | Impact |
+|---|---|
+| Centralised identity databases | One breach exposes millions of complete identity profiles at once |
+| Plaintext document storage | KYC documents sit readable on company servers, copied and resold |
+| Opaque verification | A "verified" badge tells you nothing about who verified, when, or whether it was revoked |
+| Credential checks that can't detect revocation | A screenshot or PDF stays "valid" forever, even after the issuer revokes it |
+| Platform lock-in | Your identity lives inside one company's account system and dies with it |
+| Secret keys in frontends | "Decentralised" apps routinely ship API keys in the browser bundle, extractable by anyone |
 
-### Option A — use the live Sepolia deployment (fastest)
+## Our Solution
+
+This system splits identity into three layers, each doing only what it's good at:
+
+```
+┌──────────────────────────────────────────────────────────────────┐
+│  Browser (React + MetaMask)                                      │
+│                                                                  │
+│  ① Generate AES-256-GCM key — never leaves the page              │
+│  ② Encrypt identity JSON locally (document number hashed first)  │
+│  ③ Sign a timestamped message → authorises ONE IPFS upload       │
+└────────────────────────────┬─────────────────────────────────────┘
+                             │ ciphertext only
+              ┌──────────────▼──────────────┐
+              │  IPFS Proxy (Node + Pinata) │  verifies wallet signature,
+              │  server/ipfs-server.js      │  rate-limits, pins ciphertext.
+              │                             │  Pinata JWT exists ONLY here.
+              └──────────────┬──────────────┘
+                             │ returns CID
+              ┌──────────────▼──────────────┐
+              │  Ethereum (Sepolia)         │
+              │  IdentityVerification.sol   │
+              │                             │
+              │  registerIdentity(cid)      │  None → Pending
+              │  verifyIdentity(subject)    │  Pending → Verified (verifier-only)
+              │  issueCredential(hash)      │  recorded on-chain
+              │  revokeIdentity / revokeCredential │  → Revoked (final)
+              └─────────────────────────────┘
+```
+
+Key design principles:
+
+- **The chain stores proof, not people.** Only a CID, status, timestamps, and history events go on-chain. Personal data exists solely as ciphertext on IPFS, decryptable only with the user's own key.
+- **No secrets in the frontend — by construction.** Browser→proxy authentication is a wallet signature over a short-lived timestamp, not a token. A static key in a `VITE_` variable is embedded in the public bundle (verified empirically in an earlier build), so that design was removed entirely.
+- **Trust is checked, not claimed.** A credential is *trusted* only when its signature is valid **and** the contract says it is Active **and** the on-chain issuer/subject match the credential. Revoked and never-issued credentials fail, and the UI says exactly why.
+
+---
+
+## Architecture
+
+### Smart contract — `contracts/IdentityVerification.sol` (Solidity 0.8.20)
+
+A strict state machine — no transition can be skipped or reversed:
+
+```
+        registerIdentity          verifyIdentity          revokeIdentity
+  None ───────────────────► Pending ──────────────► Verified ─────────────► Revoked
+                              │                                            (final)
+                              └────────── revokeIdentity ────────────────► Revoked
+```
+
+- `verifyIdentity` works **only** from Pending; `revokeIdentity` requires an existing identity; re-registration of a Verified identity is blocked.
+- Only authorised verifiers can verify, revoke, or issue credentials. The contract owner is a verifier by default and manages the verifier list (`addVerifier` / `removeVerifier`).
+- Credentials are anchored by hash: `issueCredential` (subject must be Verified), `revokeCredential`, and `credentialStatus` → `Unknown / Active / Revoked`.
+- Every action appends to a per-user on-chain history, readable in pages via `getHistoryPaginated`.
+- `didOf(address)` returns a chain-aware `did:ethr` identifier (Sepolia: `did:ethr:0xaa36a7:0x…`).
+
+### Frontend — React + Vite (`frontend/src/`)
+
+```
+frontend/src/
+├── App.jsx                        # Shell, wallet connection, network guard, status
+├── components/
+│   ├── UserDashboard.jsx          # Create identity, profile, history, credential check
+│   ├── VerifierDashboard.jsx      # Lookup, verify / revoke, issue credentials
+│   ├── TrustVerdict.jsx           # Shared verdict card (Trusted / Revoked / Unknown)
+│   └── ui.jsx                     # Copy buttons, address truncation, status pills, progress
+└── lib/
+    ├── contract.js                # Contract instance + ABI wiring
+    ├── crypto.js                  # AES-256-GCM, key backup (plain + password-protected)
+    ├── ipfs.js                    # Proxy upload (wallet-signed) + fetch
+    ├── vc.js                      # Verifiable Credential create / sign / verify / trust
+    └── did.js                     # did:ethr construction + local DID Document resolver
+```
+
+Design system: editorial, infrastructure-grade UI — deep ink surfaces, Space Grotesk headings, IBM Plex Sans body, IBM Plex Mono for addresses/CIDs/hashes, and exactly one accent (signal lime `#A3E635`) reserved for the primary action and key states. No gradients, no glow. Self-hosted fonts; `prefers-reduced-motion` respected throughout.
+
+### IPFS proxy — `server/ipfs-server.js` (Node, zero frameworks)
+
+The only component that holds the Pinata JWT. It accepts **encrypted envelopes only**, authenticates uploads by wallet signature, and enforces per-IP and per-wallet rate limits plus a daily pin quota. Deployed on Render (free tier); the frontend is deployed on Vercel.
+
+---
+
+## Core Flows — In Depth
+
+### 1. Encryption & key management (`lib/crypto.js`)
+
+- A random 256-bit **AES-256-GCM** key is generated in the browser (WebCrypto) and exists **only in page memory** — never in local/session storage, never sent anywhere.
+- Each upload encrypts with a fresh nonce. The document number is **SHA-256 hashed locally** before encryption and is never stored raw anywhere.
+- Two backup formats, both restoring the same key:
+  - **Plain key file** (download at generation time)
+  - **Password-protected backup** — PBKDF2-HMAC-SHA256, 250,000 iterations, AES-256-GCM wrapping
+- Lose every backup and the encrypted metadata is unrecoverable — by design. On-chain status and history are unaffected.
+
+### 2. Registration
+
+1. User fills the form → payload encrypted → envelope `{ v, alg, nonce, ciphertext }` (base64).
+2. The wallet signs `decentralized-identity-ipfs-pin:<unix-ms>` (EIP-191 `personal_sign`).
+3. The proxy recovers the signer, rejects signatures older than 5 minutes, rate-limits per wallet, pins the ciphertext to Pinata, and returns a CID.
+4. The browser calls `registerIdentity(cid)` — a real transaction. Status: **Pending**.
+
+On revisit, the profile restores automatically: contract → CID → fetch envelope → decrypt with the imported key.
+
+### 3. Verification & revocation
+
+A verifier looks any wallet up, sees its status, DID, CID, and paginated history, then verifies (Pending → Verified) or revokes with a reason. Revocation is a two-step confirm, is final, and its result is shown as a destructive (red) outcome — never dressed up as a success in green.
+
+### 4. Verifiable Credentials & trust (`lib/vc.js`)
+
+- A verifier creates a W3C-shaped credential, signs it (EIP-191 over canonical JSON), and anchors its hash on-chain via `issueCredential`.
+- Checking a credential runs **two separate checks**, and the UI never merges them:
+  - **Signature validity** — does the signature verify against the issuer?
+  - **Complete trust** — signature valid **and** `credentialStatus == Active` **and** on-chain issuer == credential issuer **and** on-chain subject == credential subject.
+- Self-issued credentials are rejected. Revoked → "Not trusted: credential was revoked". Never issued → "Not trusted: never recorded on-chain".
+
+### 5. DIDs
+
+`did:ethr` identifiers are network-correct (mainnet short form, other chains prefixed with the hex chain ID). The app exports a DID Document and includes a **local** resolver — see Limitations.
+
+---
+
+## Smart Contract Reference
+
+| Function | Who | What it does |
+|---|---|---|
+| `registerIdentity(cid)` | anyone | Create identity (None → Pending) with an IPFS CID |
+| `updateIdentity(cid)` | owner of identity | Replace the CID (re-registration rules apply) |
+| `verifyIdentity(subject)` | verifier | Pending → Verified |
+| `revokeIdentity(subject, reason)` | verifier | → Revoked (final) |
+| `addVerifier` / `removeVerifier` | contract owner | Manage the verifier list |
+| `issueCredential(subject, hash)` | verifier | Anchor a credential (subject must be Verified) |
+| `revokeCredential(hash)` | verifier | Revoke an anchored credential |
+| `credentialStatus(hash)` | anyone | `Unknown` / `Active` / `Revoked` |
+| `getIdentity(subject)` | anyone | Status, CID, timestamps |
+| `getHistoryPaginated(subject, offset, limit)` | anyone | On-chain history, paged |
+| `didOf(subject)` | anyone | Chain-aware `did:ethr` string |
+
+## IPFS Proxy API
+
+Base URL (live): `https://decentralized-identity-ipfs-proxy.onrender.com`
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/health` | `{ ok, pinataConfigured, localStoreMode, walletAuth }` |
+| POST | `/pin` | Pin an encrypted envelope → `{ cid }`. Requires wallet-signature headers (or `x-api-key` for server-to-server callers when configured) |
+| GET | `/fetch/:cid` | Fetch a pinned envelope by CID |
+
+`POST /pin` wallet-auth headers:
+
+```
+x-wallet-address:    0x…
+x-wallet-signature:  signature of "decentralized-identity-ipfs-pin:<unix-ms>"
+x-wallet-timestamp:  <unix-ms>   (must be < 5 minutes old)
+```
+
+Limits: 256 KB max body, encrypted-envelope shape validation, per-IP rate limit, per-wallet pin limit, daily pin quota (429 + `Retry-After` when exceeded).
+
+---
+
+## Deployment
+
+| Piece | Where | Address / URL |
+|---|---|---|
+| Frontend | Vercel (production) | https://decentralized-identity-verification-eight.vercel.app |
+| Contract | Sepolia (chain `11155111`) | `0xdABfd130817a9cC0c39147136dC9BD54Dcd4059D` |
+| IPFS proxy | Render (free tier — sleeps when idle, ~30–60s cold start) | https://decentralized-identity-ipfs-proxy.onrender.com |
+| IPFS pinning | Pinata (server-side JWT only) | — |
+
+Frontend env (public, no secrets): `VITE_CONTRACT_ADDRESS`, `VITE_CHAIN_ID=11155111`, `VITE_IPFS_PROXY_URL`.
+
+---
+
+## Tech Stack
+
+| Layer | Technology |
+|---|---|
+| Smart contract | Solidity 0.8.20, Hardhat |
+| Frontend | React, Vite, ethers.js v6 |
+| Wallet | MetaMask (EIP-191 signatures, transaction signing) |
+| Encryption | WebCrypto AES-256-GCM, PBKDF2-HMAC-SHA256 (250k iterations) |
+| Storage | IPFS via Pinata (ciphertext only) |
+| Proxy | Node.js (no framework), wallet-signature auth, rate limiting |
+| Identity | `did:ethr`, W3C-shaped Verifiable Credentials (EIP-191 proof) |
+| Hosting | Vercel (frontend), Render (proxy) |
+| Testing | Hardhat, Node test scripts, Playwright (demo + UI review) |
+
+---
+
+## Tests
+
+All suites run against the real code; external integrations were tested against the real services (Pinata, Sepolia, Render, Vercel).
+
+| Suite | Command | Coverage |
+|---|---|---|
+| Contract | `npx hardhat test` | 15 tests — state machine, unauthorised verify/revoke/issue, CID validation, pagination, credential lifecycle, chain-aware DID |
+| Credential trust | `npx hardhat run scripts/test-vc-trust.js` | 6 scenarios — Active = trusted; Unknown, Revoked, issuer mismatch, subject mismatch = not trusted |
+| Crypto + IPFS | `node scripts/test-crypto-ipfs.mjs` | 12 checks — encryption, no-plaintext envelope, proxy round-trip, tamper + wrong-key failure |
+| Key backup + proxy auth | `node scripts/test-key-backup.mjs` | 7 checks — password backup (wrong password rejected), API-key auth, rate limiting |
+| VC + DID | `node scripts/test-vc.mjs` | 10 checks — issuance, self-issuance refusal, tampering, expiry, DID formats |
+| Proxy CORS | `node scripts/test-proxy-cors.mjs` | 8 checks — preflight, allowed/denied origins |
+| Proxy wallet auth | `node scripts/test-proxy-wallet-auth.mjs` | 8 checks — 401 without headers, valid signature → 200, stale timestamp → 401, mismatch → 401 |
+| Sepolia end-to-end | `node scripts/test-sepolia-e2e.js` | Full lifecycle against the deployed contract + real Pinata |
+| Production build | `cd frontend && npm run build` | Must succeed; bundle scanned for secrets |
+
+---
+
+## Setup & Running
+
+**Prerequisites:** Node.js 18+, MetaMask. On-chain modes need test ETH (Sepolia faucet or a local Hardhat account).
+
+### Option A — use the live deployment (fastest)
+
 1. Open https://decentralized-identity-verification-eight.vercel.app
-2. In MetaMask, switch to the **Sepolia** test network (Settings → Advanced → "Show test networks" if it isn't listed) and get a little test ETH from a Sepolia faucet.
+2. In MetaMask, switch to the **Sepolia** test network (tap the network name at the top of MetaMask → turn on "Show test networks" → Sepolia), and get a little test ETH from a [Sepolia faucet](https://cloud.google.com/application/web3/faucet/ethereum/sepolia).
 3. Click **Connect MetaMask** and follow "Using the app" below.
 
-The live deployment uses contract `0xdABfd130817a9cC0c39147136dC9BD54Dcd4059D` on Sepolia (chain `11155111`) and the IPFS proxy at `https://decentralized-identity-ipfs-proxy.onrender.com` (free tier — the first upload after idle can take ~30–60s while it wakes).
+### Option B — full stack locally (Hardhat chain)
 
-### Option B — run the full stack locally (Hardhat chain)
 ```bash
-npm install                                  # repo root: contract + scripts
-npx hardhat test                             # 15 contract tests (optional sanity check)
-npx hardhat node                             # terminal 1: local chain on :8545
-npx hardhat run scripts/deploy.js --network localhost   # terminal 2: deploy the contract
+npm install                                       # repo root
+npx hardhat test                                  # optional sanity check (15 tests)
+npx hardhat node                                  # terminal 1: local chain on :8545
+npx hardhat run scripts/deploy.js --network localhost   # terminal 2: deploy
 
-cd server && npm install                     # terminal 3: IPFS proxy
-DEV_LOCAL_STORE=1 WALLET_AUTH=1 node ipfs-server.js     # local-store mode, no Pinata key needed (:8787)
-# …or real Pinata: PINATA_JWT=<your-key> WALLET_AUTH=1 node ipfs-server.js   (JWT stays server-side, always)
+cd server && npm install                          # terminal 3: IPFS proxy
+DEV_LOCAL_STORE=1 WALLET_AUTH=1 node ipfs-server.js     # local-store mode (:8787), no Pinata key needed
+# …or real Pinata:  PINATA_JWT=<your-key> WALLET_AUTH=1 node ipfs-server.js
 
-cd frontend && cp .env.example .env          # terminal 4: set the values below, then
-npm install && npm run dev                   # http://localhost:5173
+cd frontend && cp .env.example .env               # terminal 4 — set:
+#   VITE_CONTRACT_ADDRESS=<address from the deploy step>
+#   VITE_CHAIN_ID=31337
+#   VITE_IPFS_PROXY_URL=http://localhost:8787
+npm install && npm run dev                        # http://localhost:5173
 ```
-`frontend/.env` for this mode:
-```bash
-VITE_CONTRACT_ADDRESS=<address printed by the deploy step>
-VITE_CHAIN_ID=31337
-VITE_IPFS_PROXY_URL=http://localhost:8787
-```
-Point MetaMask at the Hardhat local network (`http://127.0.0.1:8545`, chain `31337`) and import one of the test accounts `npx hardhat node` prints. The deployer account is the contract owner and a verifier by default.
 
-### Option C — Sepolia with your own deployment
-1. Put a Sepolia RPC URL (`SEPOLIA_RPC_URL`) and a **testnet-only** private key (`PRIVATE_KEY`) in the root `.env` — never commit it. No mainnet deployment is configured.
-2. `npm run deploy:sepolia` and note the contract address (also written to `deployments/sepolia.json`).
-3. Run the proxy with your `PINATA_JWT` (server-side only) and set `frontend/.env`:
-```bash
-VITE_CONTRACT_ADDRESS=<your deployed address>
-VITE_CHAIN_ID=11155111
-VITE_IPFS_PROXY_URL=http://localhost:8787
-```
-4. `cd frontend && npm install && npm run dev`, connect MetaMask on Sepolia.
+Point MetaMask at the Hardhat network (`http://127.0.0.1:8545`, chain `31337`) and import a test account printed by `npx hardhat node`. The deployer is the contract owner and a verifier by default.
+
+### Option C — your own Sepolia deployment
+
+1. Root `.env`: `SEPOLIA_RPC_URL` + a **testnet-only** `PRIVATE_KEY` (never commit it; no mainnet deployment is configured).
+2. `npm run deploy:sepolia` — the address is written to `deployments/sepolia.json`.
+3. Run the proxy with your `PINATA_JWT` (server-side only) and set `frontend/.env` to your contract, `VITE_CHAIN_ID=11155111`, and your proxy URL.
+4. `cd frontend && npm install && npm run dev` — connect MetaMask on Sepolia.
 
 ### Option D — demo mode (no chain)
+
 ```bash
-cd frontend && npm install && npm run dev    # leave VITE_CONTRACT_ADDRESS empty
+cd frontend && npm install && npm run dev         # leave VITE_CONTRACT_ADDRESS empty
 ```
+
 Registration is local-only and clearly labelled; verifier actions are disabled (no simulated verification).
 
 ### Using the app
+
 1. **Connect MetaMask** (Sepolia for the live deployment).
-2. Open **Encryption key & recovery** → **Generate key + download backup**. Keep the backup file safe — it is the only way to decrypt your profile.
-3. Fill in the create form → **Create encrypted identity**. MetaMask asks for one signature (authorises the IPFS upload) and one transaction (the on-chain registration). Your identity starts as **Pending**.
-4. A **verifier** opens the Verifier tab, looks your wallet address up, and verifies you on-chain → your profile shows **Verified** and decrypts with your key.
-5. A verifier can also **issue a Verifiable Credential** to you; anyone can paste a credential into **Check a credential** to see its signature validity and on-chain trust (Active / Revoked / Unknown).
+2. Open **Encryption key & recovery** → **Generate key + download backup**. Keep the backup safe — it is the only way to decrypt your profile.
+3. Fill in the form → **Create encrypted identity**. MetaMask asks for one signature (authorises the IPFS upload) and one transaction (registration). Status: **Pending**.
+4. A **verifier** opens the Verifier tab, looks your address up, and verifies you → your profile shows **Verified** and decrypts with your key.
+5. Verifiers can **issue Verifiable Credentials**; anyone can paste a credential into **Check a credential** to see its signature validity and on-chain trust.
+
+---
+
+## Project Structure
+
+```
+decentralized-identity-verification/
+├── contracts/
+│   └── IdentityVerification.sol      # State machine, verifiers, credentials, history, DID
+├── frontend/                         # React + Vite app (deployed to Vercel)
+│   ├── public/fonts/                 # Self-hosted Space Grotesk + IBM Plex (woff2)
+│   ├── src/
+│   │   ├── App.jsx                   # Shell, wallet, network guard
+│   │   ├── components/               # UserDashboard, VerifierDashboard, TrustVerdict, ui
+│   │   ├── lib/                      # contract, crypto, ipfs, vc, did
+│   │   ├── fonts.css / styles.css    # Design system
+│   │   └── main.jsx
+│   ├── vercel.json                   # Vite build → dist
+│   └── vite.config.js
+├── server/
+│   └── ipfs-server.js                # Pinata proxy: wallet-signature auth + rate limits (Render)
+├── scripts/
+│   ├── deploy.js                     # Contract deployment
+│   ├── test-*.mjs / test-*.js        # Crypto, proxy, VC trust, Sepolia E2E suites
+│   └── make-review-vcs.js            # Real Active/Revoked/Unknown credentials for review
+├── test/                             # Hardhat contract tests
+├── demo/
+│   ├── demo-tour.mp4                 # Full walkthrough video (Playwright-recorded)
+│   └── demo-poster.png
+├── deployments/sepolia.json          # Deployed contract record
+├── render.yaml                       # Proxy service definition (Render)
+├── hardhat.config.js
+└── DEVELOPMENT_REPORT.md             # Build history and design decisions
+```
+
+---
+
+## Security Model
+
+- **Personal data never touches the chain or any server in plaintext.** Servers see ciphertext envelopes only; the proxy validates envelope shape without being able to decrypt it.
+- **The Pinata JWT exists only in the proxy's server environment** — never in the frontend, the bundle, the repo, or logs. Production bundles are scanned for secrets before deployment is reported.
+- **Uploads are authorised per-wallet, per-request** (signed timestamp, 5-minute freshness), so a leaked frontend — there is nothing to leak — cannot be used to pin arbitrary data.
+- **CORS is configured for browser access but is not treated as a security control.**
+- **Testnet only.** The Sepolia deployment uses a dedicated testnet wallet; no mainnet deployment is configured and no real funds are involved.
 
 ## Limitations (explicit)
-- **VC proof:** EIP-191 `personal_sign` over canonical JSON is *not* a registered W3C Data Integrity proof suite and this is not VC-JWT. The VC *data model* is W3C-shaped; issuer authorisation and revocation are enforced on-chain. For full standards compliance, migrate the proof to a Data Integrity suite (e.g. `ecdsa-sd-2023`) or VC-JWT with a DID resolver service.
-- **DID resolution:** local resolver only — it builds the DID Document from the identifier and optionally checks the account on the connected network. No Universal Resolver / ERC-1056 registry events are read.
-- **Pinata:** real Pinata upload/retrieval **has** been tested end-to-end through the proxy (pin → gateway fetch byte-identical → decrypt round-trip), and the live deployment uses it via the Render-hosted proxy. The proxy also has a local-store development mode (`DEV_LOCAL_STORE=1`), labelled as such in code and tests. The configured Pinata key has no unpin scope, which the app does not need.
-- **Encryption key recovery:** there is no recovery service and no backdoor — but either of your own backups restores access: the plain key file alone, or the password-protected backup file + its password. Lose both files (or the protected file's password) and the encrypted metadata is unrecoverable, by design.
 
-## Tests
-- `npx hardhat test` — 15 smart-contract tests (state machine, unauthorised verify/revoke/issue, CID validation, pagination, credential lifecycle, chain-aware DID)
-- `npx hardhat run scripts/test-vc-trust.js` — 6 credential-trust scenarios against a local contract: Active = trusted; Unknown, Revoked, issuer mismatch and subject mismatch = NOT trusted (signature validity is reported separately from trust)
-- `node scripts/test-crypto-ipfs.mjs` — 12 checks: encryption, no-plaintext envelope, proxy upload/retrieval round-trip (local-store mode), tamper + wrong-key failure, size/CID validation
-- `node scripts/test-key-backup.mjs` — 7 checks: PBKDF2 password-protected key backup (wrong password rejected), proxy API-key auth (401s), pin rate limiting (429 + Retry-After)
-- `node scripts/test-proxy-cors.mjs` — browser preflight (OPTIONS) + API-key (server-to-server) upload flow against the proxy
-- `node scripts/test-proxy-wallet-auth.mjs` — wallet-signature auth for `/pin`: no headers → 401, valid signature → 200, stale timestamp → 401, signature/address mismatch → 401, browser preflight allows the wallet headers
-- `node scripts/test-vc.mjs` — 10 checks: verifier issuance, self-issuance refusal, tampering, wrong signer, expiry, DID formats
-- `cd frontend && npm run build` — production build
+- **VC proof:** EIP-191 `personal_sign` over canonical JSON is *not* a registered W3C Data Integrity proof suite, and this is not VC-JWT. The VC *data model* is W3C-shaped; issuer authorisation and revocation are enforced on-chain. For full standards compliance, migrate the proof to a Data Integrity suite (e.g. `ecdsa-sd-2023`) or VC-JWT with a DID resolver service.
+- **DID resolution:** local resolver only — it builds the DID Document from the identifier and optionally checks the account on the connected network. No Universal Resolver / ERC-1056 registry events are read.
+- **Key recovery:** there is no recovery service and no backdoor. Either of your own backups restores access (plain key file, or password-protected file + password); lose both and the encrypted metadata is unrecoverable, by design.
+- **Proxy hosting:** the Render free tier sleeps after ~15 minutes idle; the first upload afterwards takes ~30–60s. The Pinata key in use has no unpin scope, which the app does not need.
